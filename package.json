@@ -1,0 +1,71 @@
+{
+  "name": "pressdock",
+  "version": "0.1.0",
+  "private": true,
+  "author": "PressDock contributors",
+  "description": "An open-source, local-first WordPress development workspace manager.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "node scripts/start.js",
+    "dev": "node scripts/start.js",
+    "test": "node --test",
+    "test:network": "node -e \"process.env.PRESSDOCK_NETWORK_TESTS='1'; require('node:child_process').execFileSync(process.execPath, ['--test'], { stdio: 'inherit' })\"",
+    "smoke:win": "node scripts/smoke-packaged-app.js",
+    "prepare:win-runtime": "node scripts/prepare-win-runtime.js",
+    "dist:win": "node scripts/prepare-win-runtime.js && node scripts/build-win.js"
+  },
+  "dependencies": {
+    "yauzl": "^3.2.0"
+  },
+  "devDependencies": {
+    "electron": "^44.5.1",
+    "electron-builder": "^26.15.3"
+  },
+  "build": {
+    "appId": "com.pressdock.desktop",
+    "productName": "PressDock",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "index.html",
+      "renderer.js",
+      "styles.css",
+      "assets/**/*",
+      "src/**/*",
+      "!src/**/*.test.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/runtime",
+        "to": "runtime"
+      },
+      {
+        "from": "LICENSE",
+        "to": "licenses/PressDock-MIT.txt"
+      },
+      {
+        "from": "THIRD-PARTY-LICENSES.md",
+        "to": "licenses/THIRD-PARTY-LICENSES.md"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable-${arch}.${ext}"
+    }
+  }
+}

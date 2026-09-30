@@ -1,0 +1,51 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "PressDock: Run tests",
+			"type": "shell",
+			"command": "npm",
+			"args": ["test"],
+			"group": "test",
+			"problemMatcher": []
+		},
+		{
+			"label": "PressDock: Run tests including network downloads",
+			"type": "shell",
+			"command": "npm",
+			"args": ["run", "test:network"],
+			"group": "test",
+			"problemMatcher": []
+		},
+		{
+			"label": "PressDock: Start app",
+			"type": "shell",
+			"command": "npm",
+			"args": ["start"],
+			"isBackground": false,
+			"problemMatcher": []
+		},
+		{
+			"label": "PressDock: Prepare Windows runtimes",
+			"type": "shell",
+			"command": "npm",
+			"args": ["run", "prepare:win-runtime"],
+			"problemMatcher": []
+		},
+		{
+			"label": "PressDock: Build Windows installer",
+			"type": "shell",
+			"command": "npm",
+			"args": ["run", "dist:win"],
+			"group": "build",
+			"problemMatcher": []
+		},
+		{
+			"label": "PressDock: Smoke test packaged app",
+			"type": "shell",
+			"command": "npm",
+			"args": ["run", "smoke:win"],
+			"problemMatcher": []
+		}
+	]
+}

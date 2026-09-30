@@ -1,0 +1,14 @@
+node_modules/
+dist/
+out/
+# Packaged builds (release/, release-current/, release-git-fix/, ...)
+release*/
+build/cache/
+build/runtime/
+.env
+.env.*
+!.env.example
+*.log
+.claude/settings.local.json
+.DS_Store
+Thumbs.db

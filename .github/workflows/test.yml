@@ -1,0 +1,32 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      # Runtime archives are pinned by SHA-256 in the prepare script, so its hash
+      # is a safe cache key for the downloaded and staged runtimes.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            build/cache
+            build/runtime
+          key: win-runtime-${{ hashFiles('scripts/prepare-win-runtime.js') }}
+
+      - run: npm run prepare:win-runtime
+
+      - run: npm test

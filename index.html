@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f4f6f3" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'" />
+    <title>PressDock | Local WordPress</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <a class="brand" href="#" aria-label="PressDock home">
+          <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span class="brand-name">pressdock<span class="brand-period">.</span></span>
+        </a>
+        <div class="workspace-label">WORKSPACE</div>
+        <button class="nav-item is-active" type="button"><span class="nav-glyph sites-glyph" aria-hidden="true">▦</span>Sites<span class="nav-count" id="sidebar-count">0</span></button>
+        <button class="nav-item" id="connections-menu" type="button"><span class="nav-glyph" aria-hidden="true">◌</span>Connections</button>
+        <div class="sidebar-rule"></div>
+        <div class="workspace-label">PREFERENCES</div>
+        <button class="nav-item" id="choose-workspace" type="button"><span class="nav-glyph" aria-hidden="true">⌘</span>Local folder</button>
+        <div class="sidebar-footer">
+          <div class="local-mark"><span class="local-dot"></span><span><strong>Local-first</strong><small>Your files stay yours</small></span></div>
+          <span class="version-tag">v0.1.0</span>
+        </div>
+      </aside>
+
+      <main class="main-area">
+        <header class="topbar">
+          <div class="breadcrumb"><span>Workspace</span><span class="crumb-slash">/</span><strong>Sites</strong></div>
+          <div class="topbar-actions">
+            <div class="system-status"><span></span><span id="runtime-label">Checking runtime…</span></div>
+            <button class="avatar-button" type="button" aria-label="Local profile">W</button>
+          </div>
+        </header>
+
+        <div class="page-content">
+          <section class="page-heading">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-line"></span>YOUR LOCAL WORKSPACE</div>
+              <h1>Sites<span class="heading-count" id="heading-count">00</span></h1>
+              <p class="heading-copy">A quiet place for the WordPress work in progress.</p>
+            </div>
+            <button class="button button-primary" id="new-site" type="button"><span class="plus-icon" aria-hidden="true">+</span>New site</button>
+          </section>
+
+          <section class="summary-row" aria-label="Workspace summary">
+            <div class="summary-item"><div class="summary-label">ALL SITES</div><div class="summary-value" id="total-sites">0</div><div class="summary-note">In this workspace</div></div>
+            <div class="summary-item"><div class="summary-label">RUNNING</div><div class="summary-value" id="running-sites">0</div><div class="summary-note">Ready in your browser</div></div>
+            <div class="summary-item"><div class="summary-label">GIT REPOSITORIES</div><div class="summary-value" id="git-sites">0</div><div class="summary-note">Versioned locally</div></div>
+            <div class="workspace-path"><span class="folder-icon" aria-hidden="true">▱</span><span><small>WORKSPACE FOLDER</small><strong id="workspace-path">Loading local folder…</strong></span><button id="change-folder" class="icon-button" type="button" title="Choose workspace folder" aria-label="Choose workspace folder">↗</button></div>
+          </section>
+
+          <section class="connection-banner" id="connections-banner" aria-live="polite">
+            <div>
+              <span class="connection-label">REMOTE CONNECTORS</span>
+              <strong id="connection-count">0 configured</strong>
+            </div>
+            <span class="connection-note">Saved for future deployment support. Nothing is sent to your server yet.</span>
+            <button class="button button-quiet" id="add-connection" type="button">+ Add cPanel connection</button>
+          </section>
+
+          <div class="section-heading"><div><h2>Your sites</h2><span class="section-subtitle">Local environments, ready when you are.</span></div><button id="refresh-sites" class="text-button" type="button"><span aria-hidden="true">↻</span> Refresh</button></div>
+          <div class="workspace-grid">
+            <section class="sites-panel" aria-label="WordPress sites">
+              <div class="sites-table-head"><span>SITE</span><span>STATUS</span><span>VERSION CONTROL</span><span>LAST OPENED</span><span></span></div>
+              <div id="sites-list" class="sites-list"></div>
+              <div id="empty-state" class="empty-state">
+                <div class="empty-art" aria-hidden="true"><div class="art-window"><i></i><i></i><i></i><b>W</b></div><span class="art-plus">+</span></div>
+                <h3>Your next idea starts here.</h3>
+                <p>Create a WordPress site with its own files and database, managed locally by PressDock.</p>
+                <button class="button button-primary" id="empty-new-site" type="button"><span class="plus-icon" aria-hidden="true">+</span>Create your first site</button>
+              </div>
+            </section>
+            <aside id="site-detail" class="detail-panel" aria-live="polite"></aside>
+          </div>
+
+          <footer class="page-footer"><span>Made for work that stays yours.</span><span><span class="footer-dot"></span> OPEN SOURCE <span class="footer-separator">·</span> LOCAL BY DESIGN</span></footer>
+        </div>
+      </main>
+    </div>
+
+    <dialog id="create-dialog" class="create-dialog">
+      <form id="create-form" method="dialog">
+        <div class="dialog-topline"><span class="dialog-kicker">NEW WORKSPACE</span><button class="dialog-close" type="button" aria-label="Close">×</button></div>
+        <h2>Give your site a name.</h2>
+        <p>A fresh WordPress project folder will be created inside your workspace.</p>
+        <label for="site-name">SITE NAME</label>
+        <input id="site-name" name="site-name" maxlength="60" placeholder="e.g. Studio North" autocomplete="off" required />
+        <div class="dialog-location"><span aria-hidden="true">▱</span><span>Saved in <strong id="dialog-workspace"></strong></span></div>
+        <div class="dialog-actions"><button class="button button-quiet" type="button" id="cancel-create">Cancel</button><button class="button button-primary" type="submit">Create site <span aria-hidden="true">→</span></button></div>
+      </form>
+    </dialog>
+
+    <dialog id="connection-dialog" class="connection-dialog">
+      <form id="connection-form" method="dialog">
+        <div class="dialog-topline"><span class="dialog-kicker">REMOTE CONNECTION</span><button class="dialog-close connection-close" type="button" aria-label="Close">×</button></div>
+        <h2>Add your cPanel + SSH details.</h2>
+        <p>PressDock encrypts the secret values and keeps only a credential reference in its settings. Remote deployment is not available yet, so these details are stored but not tested against your server.</p>
+
+        <div class="field-grid">
+          <label class="field wide"><span>Connection name</span><input name="name" maxlength="40" placeholder="staging-main" required /></label>
+          <label class="field"><span>cPanel host</span><input name="cpanelHost" placeholder="cpanel.yourhost.com" required /></label>
+          <label class="field"><span>cPanel username</span><input name="cpanelUser" placeholder="account" required /></label>
+          <label class="field"><span>cPanel port</span><input name="cpanelPort" type="number" value="2083" min="1" max="65535" /></label>
+          <label class="field wide"><span>cPanel password or API token</span><input name="cpanelPassword" type="password" placeholder="••••••••" /></label>
+
+          <label class="field"><span>SSH host</span><input name="sshHost" placeholder="staging.yourhost.com" required /></label>
+          <label class="field"><span>SSH port</span><input name="sshPort" type="number" value="22" min="1" max="65535" /></label>
+          <label class="field"><span>SSH username</span><input name="sshUser" placeholder="root" required /></label>
+          <label class="field wide"><span>SSH private key path</span><input name="sshKeyPath" placeholder="C:/Users/Name/.ssh/id_ed25519" /></label>
+          <label class="field wide"><span>SSH key passphrase</span><input name="sshPassphrase" type="password" placeholder="optional" /></label>
+          <label class="field wide"><span>Remote web root</span><input name="remotePath" placeholder="/home/account/public_html/project37" /></label>
+          <label class="field wide"><span>WP-CLI path</span><input name="wpCliPath" placeholder="/usr/local/bin/wp" /></label>
+        </div>
+
+        <div class="dialog-actions">
+          <button class="button button-quiet" type="button" id="cancel-connection">Cancel</button>
+          <button class="button button-primary" type="submit">Save connection</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script src="renderer.js"></script>
+  </body>
+</html>

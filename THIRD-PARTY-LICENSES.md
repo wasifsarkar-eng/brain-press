@@ -1,0 +1,32 @@
+# Third-Party Runtime Notices
+
+PressDock bundles the following third-party Windows x64 runtimes. Keep their original notices and documentation intact in the application resources. This file supplements those upstream files; it does not replace them.
+
+| Component | Version | Upstream license | Preserved notice in build runtime | Source/release |
+| --- | --- | --- | --- | --- |
+| PHP | 8.4.26 NTS | PHP License 3.01 / Modified BSD | `runtime/php/license.txt`, `runtime/php/readme-redist-bins.txt`, and notices under `runtime/php/ext/` | [PHP Windows releases](https://windows.php.net/downloads/releases/) |
+| MariaDB Server | 11.8.9 | GPL-2.0 | `runtime/mariadb/COPYING`, `runtime/mariadb/THIRDPARTY`, `runtime/mariadb/CREDITS`, and packaged documentation | [MariaDB 11.8.9 source](https://archive.mariadb.org/mariadb-11.8.9/source/) |
+| MinGit / Git for Windows | 2.55.0.windows.5 | GPL-2.0 for Git plus component-specific licenses | `runtime/git/LICENSE.txt`, MinGit's complete runtime tree, and its bundled documentation | [Git for Windows v2.55.0.windows.5](https://github.com/git-for-windows/git/tree/v2.55.0.windows.5) |
+| WordPress core | 7.1.2 (build manifest pinned) | GPL-2.0-or-later | `runtime/wordpress/<version>/license.txt` | [WordPress 7.1.2 source](https://wordpress.org/download/releases/7.1.2/) |
+| yauzl | 3.4.0 (lockfile-resolved) | MIT | Installed production Node dependency in the app package | [yauzl source](https://github.com/thejoshwolfe/yauzl) |
+| Electron | 44.5.1 (lockfile-resolved) | MIT; Electron/Chromium include additional notices | Electron's packaged `LICENSE.electron.txt` and `LICENSES.chromium.html` | [Electron v44.5.1 source](https://github.com/electron/electron/tree/v44.5.1) |
+| DM Sans (variable, Latin subset via Fontsource 5.3.0) | 5.3.0 | SIL Open Font License 1.1 | `assets/fonts/DM-Sans-OFL.txt` | [DM Sans source](https://github.com/googlefonts/dm-fonts) |
+| Space Grotesk (variable, Latin subset via Fontsource 5.3.0) | 5.3.0 | SIL Open Font License 1.1 | `assets/fonts/Space-Grotesk-OFL.txt` | [Space Grotesk source](https://github.com/floriankarsten/space-grotesk) |
+
+## Verified Windows package inputs
+
+The runtime preparation script pins the following source archives and rejects any archive whose SHA-256 differs:
+
+| Archive | SHA-256 |
+| --- | --- |
+| `php-8.4.26-nts-Win32-vs17-x64.zip` | `da68394f9193b7f6b89d0c76861a4034ae10efee7fd55a7255d8118c2acf70d7` |
+| `mariadb-11.8.9-winx64.zip` | `830c46727d9278eae212ae3eca44eeb9e71b2a68704e95f344a64fba7b1963f5` |
+| `MinGit-2.55.0.5-64-bit.zip` | `56d7b226b7693196cfc71fef26568f536c4a021ab6c37ff2db4287bed908e96e` |
+
+WordPress core is checked file-by-file against the official WordPress.org core checksum API before it is packaged.
+
+## GPL source obligations
+
+MariaDB, Git for Windows, and WordPress include GPL-licensed components. The build keeps upstream license/third-party notices and the exact source release URLs above. Before publishing binary installers, PressDock distributors must provide the corresponding source code and any required installation/build scripts under the applicable GPL terms, or use another compliant source-offer mechanism. Do not treat this notice as legal advice; review each bundled component's full license and distribution terms for the exact release.
+
+The MIT license in [LICENSE](LICENSE) applies to PressDock's own source only, not to bundled third-party runtimes.
