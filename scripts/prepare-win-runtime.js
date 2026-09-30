@@ -60,6 +60,31 @@ function download(url, destination, redirects = 0) {
   });
 }
 
+// WP-CLI runs locally with the bundled PHP to rewrite URLs safely in serialized
+// WordPress data when pulling from and pushing to cPanel.
+const wpCli = {
+  version: '2.12.0',
+  url: 'https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar',
+  sha256: 'ce34ddd838f7351d6759068d09793f26755463b4a4610a5a5c0a97b68220d85c'
+};
+
+async function prepareWpCli() {
+  const cached = path.join(cachePath, `wp-cli-${wpCli.version}.phar`);
+  if (!fs.existsSync(cached)) {
+    console.log(`Downloading WP-CLI ${wpCli.version}...`);
+    await download(wpCli.url, cached);
+  }
+  if (await checksum(cached) !== wpCli.sha256) {
+    fs.rmSync(cached, { force: true });
+    throw new Error('WP-CLI archive checksum mismatch; refusing to package it.');
+  }
+  const destination = path.join(runtimePath, 'wp-cli');
+  fs.rmSync(destination, { recursive: true, force: true });
+  fs.mkdirSync(destination, { recursive: true });
+  fs.copyFileSync(cached, path.join(destination, 'wp-cli.phar'));
+  console.log(`Verified and staged WP-CLI ${wpCli.version}.`);
+}
+
 async function checksum(filePath) {
   const hash = crypto.createHash('sha256');
   await new Promise((resolve, reject) => {
@@ -150,6 +175,7 @@ async function main() {
   }
   for (const runtime of runtimes) await prepareRuntime(runtime);
   stagePhpRuntimeLibraries();
+  await prepareWpCli();
   const wordpressManager = new WordPressManager({
     cachePath: path.join(runtimePath, 'wordpress'),
     tempPath: path.join(cachePath, 'wordpress-temp')
@@ -162,7 +188,10 @@ async function main() {
   }
   fs.writeFileSync(path.join(runtimePath, 'runtime-manifest.json'), JSON.stringify({
     target: 'win32-x64',
-    runtimes: runtimes.map(({ name, version, url, sha256 }) => ({ name, version, url, sha256 })),
+    runtimes: [
+      ...runtimes.map(({ name, version, url, sha256 }) => ({ name, version, url, sha256 })),
+      { name: 'wp-cli', ...wpCli }
+    ],
     wordpressVersion: wordpress.version
   }, null, 2));
 }

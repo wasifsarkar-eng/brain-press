@@ -2,22 +2,19 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { CredentialStore } = require('./credential-store');
-const { CPanelManager } = require('./cpanel-manager');
 const { DatabaseManager } = require('./database-manager');
-const { DeploymentManager } = require('./deployment-manager');
-const { FileTransferManager } = require('./file-transfer-manager');
 const { createLogger } = require('./logger');
 const { GitManager } = require('./git-manager');
 const { PhpManager } = require('./php-manager');
 const { resolveRuntimePaths } = require('./paths');
-const { SSHManager } = require('./ssh-manager');
 const { WPCLIManager } = require('./wpcli-manager');
 const { WordPressManager } = require('./wordpress-manager');
 
+// XML support is compiled into the Windows PHP build, so it has no DLL here.
 const PHP_EXTENSIONS = [
   'php_curl.dll', 'php_exif.dll', 'php_fileinfo.dll', 'php_gd.dll', 'php_intl.dll',
   'php_mbstring.dll', 'php_mysqli.dll', 'php_openssl.dll', 'php_pdo_mysql.dll',
-  'php_xml.dll', 'php_zip.dll'
+  'php_zip.dll'
 ];
 
 function createPhpIni({ extensionPath, logPath, tempPath }) {
@@ -76,12 +73,15 @@ class RuntimeManager {
     const phpRoot = path.join(this.runtimeRoot, 'php');
     const phpIniPath = path.join(this.paths.config, 'php.ini');
     fs.mkdirSync(path.dirname(phpIniPath), { recursive: true });
-    if (!fs.existsSync(phpIniPath)) {
-      fs.writeFileSync(phpIniPath, createPhpIni({
-        extensionPath: path.join(phpRoot, 'ext'),
-        logPath: path.join(this.paths.logs, 'php-error.log'),
-        tempPath: this.paths.cache
-      }));
+    // php.ini is managed by PressDock, so it is refreshed whenever the bundled
+    // runtime location or the managed settings change.
+    const phpIni = createPhpIni({
+      extensionPath: path.join(phpRoot, 'ext'),
+      logPath: path.join(this.paths.logs, 'php-error.log'),
+      tempPath: this.paths.cache
+    });
+    if (!fs.existsSync(phpIniPath) || fs.readFileSync(phpIniPath, 'utf8') !== phpIni) {
+      fs.writeFileSync(phpIniPath, phpIni);
     }
 
     this.credentialStore = credentialStore;
@@ -106,21 +106,14 @@ class RuntimeManager {
       logger,
       processFactory: this.processFactory
     });
-    // Remote deployment is groundwork only: these managers refuse to act until
-    // real SSH, file-transfer, and backup implementations are injected.
-    this.cpanel = new CPanelManager({ logger, cachePath: path.join(this.paths.config, 'cpanel-sites.json') });
-    this.ssh = new SSHManager({ logger });
-    this.wpcli = new WPCLIManager({ logger });
-    this.transfer = new FileTransferManager({ sshManager: this.ssh, logger });
-    this.deployment = new DeploymentManager({
-      logger,
-      sshManager: this.ssh,
-      wpcliManager: this.wpcli,
-      fileTransferManager: this.transfer,
-      databaseManager: this.database,
-      historyPath: path.join(this.paths.config, 'deployment-history.json')
+    this.wpcli = new WPCLIManager({
+      phpExecutable: path.join(phpRoot, 'php.exe'),
+      phpIniPath,
+      pharPath: path.join(this.runtimeRoot, 'wp-cli', 'wp-cli.phar'),
+      cachePath: path.join(this.paths.cache, 'wp-cli'),
+      logger
     });
-    this.git =new GitManager({ gitRoot: path.join(this.runtimeRoot, 'git'), logger });
+    this.git = new GitManager({ gitRoot: path.join(this.runtimeRoot, 'git'), logger });
     let runtimeManifest = {};
     try {
       runtimeManifest = JSON.parse(fs.readFileSync(path.join(this.runtimeRoot, 'runtime-manifest.json'), 'utf8'));
@@ -148,6 +141,7 @@ class RuntimeManager {
       ready: php.valid && database.running,
       php,
       database,
+      wpcli: this.wpcli.available,
       runtimeRoot: this.runtimeRoot,
       dataRoot: this.paths.root
     };

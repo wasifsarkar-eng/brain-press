@@ -1,119 +1,116 @@
 # PressDock
 
-PressDock is an open-source, local-first Windows desktop workspace for WordPress development. The Windows x64 build manages its own PHP, MariaDB, WordPress core, and Git runtimes. Site files stay in a user-selected workspace; databases, runtime configuration, credentials, and logs stay in the current user's application data folder.
-
-## Standalone Windows architecture
-
-- PHP 8.4 NTS serves each requested site with PHP's built-in development server, bound to loopback. This is intended for local development, not production hosting.
-- One MariaDB 11.8 LTS process is shared by sites. Its data directory is outside the workspace and never stored in Google Drive/OneDrive folders.
-- Each site gets a separate database and randomly generated database user/password. MariaDB only listens on `127.0.0.1`; credentials are encrypted with Electron `safeStorage` and the `wp-config.php` is excluded from Git.
-- WordPress 7.1.2 core is fetched from WordPress.org during packaging, file-checksum verified, then bundled for offline first-site creation. Later versions can be downloaded and cached separately.
-- MinGit 2.55.0.5 is bundled. PressDock invokes its absolute executable path, not the system `PATH`.
-- Site URLs use `http://localhost:<port>`. Wildcard `.localhost` subdomains did not resolve reliably on the target Windows machine, so no hosts-file changes are needed.
-
-The installer bundles Electron and these runtime components. End users do not need Docker, Node.js, npm, PHP, MariaDB, a web server, Git, XAMPP, WAMP, or LocalWP installed separately. Local site start/stop works offline after installation. Downloading WordPress updates, plugins/themes, or using Git remotes requires internet access.
-
-## User data and workspace
-
-The user-selected workspace contains portable site projects:
+PressDock is an open-source Windows desktop app for working on WordPress sites that live on cPanel hosting. Connect one or more cPanel accounts, browse the WordPress projects in `public_html`, pull one to your computer with its database, change it locally, and push it back. The server is backed up before every push.
 
 ```text
-workspace/
-	studio-north/
-		wp-admin/
-		wp-content/
-		wp-includes/
-		wp-config.php
-		pressdock.json
+cPanel account                      This computer
+public_html/project1   ──pull──▶    workspace/project1  (runs at http://localhost:8012)
+public_html/project2   ◀──push──    edit themes, plugins, content
+public_html/project…                URLs rewritten for localhost, then back to the live URL
 ```
 
-Runtime binaries are installed under the application resources. Mutable application data lives under Electron's per-user `userData` directory:
+Everything a site needs locally is bundled: PHP 8.4, MariaDB 11.8, WordPress core, and WP-CLI. Nothing else has to be installed.
 
-```text
-PressDock/
-	runtime/       # bundled PHP, MariaDB, MinGit, and WordPress core
-	data/mariadb/  # shared local database files; keep outside sync folders
-	data/config/   # encrypted credentials, runtime settings, PHP config
-	data/logs/
-	backups/
-	cache/
-```
+## What you need on the hosting side
 
-The user can place the project workspace in a Google Drive for desktop or OneDrive folder. PressDock has no Drive API/OAuth integration. Do not put the running database directory in a cloud-synced folder. Copying a site folder alone does not copy its database; portable database export/import and full backups are future work.
+- **SSH access for the cPanel account.** PressDock signs in with the cPanel username over SSH, using the account password or an SSH key. Many hosts enable SSH on request; some use a port other than 22.
+- Standard cPanel tools: `sh`, `tar`, `gzip`, `mysql`, and `mysqldump`. These are present on cPanel servers.
+- WP-CLI is **not** needed on the server. PressDock runs its own copy locally.
 
-## Site lifecycle
+## Workflow
 
-1. Create a site. PressDock copies verified WordPress core, initializes the shared MariaDB instance if needed, creates a dedicated database/user, writes `wp-config.php` and `pressdock.json`, and initializes a local Git repository.
-2. Click **Start**. PressDock checks its bundled PHP extensions, starts MariaDB if needed, starts PHP on the site's allocated local port, and probes the site before reporting it as running.
-3. Open the displayed URL and complete WordPress's normal first-run setup in the browser.
-4. Stop or restart the site's PHP server independently. The shared database stays available while PressDock is open and stops on app exit.
+1. **Add a cPanel account**: a name, the server hostname, SSH port, cPanel username, and a password or SSH key. The first connection shows the server's SSH fingerprint; confirm it once. PressDock refuses to connect if it ever changes.
+2. **Browse projects.** PressDock lists every folder in `public_html` (and any extra folders you add, such as addon-domain roots) and marks which ones are WordPress sites. The whole account is scanned with one SSH command; nothing is inspected until you pick a site.
+3. **Pull a project.** PressDock reads that site's `wp-config.php` on the server, then downloads:
+   - the files, except caches, backups, logs, and any other WordPress sites nested inside the folder
+   - only that site's database tables (by table prefix), even if the database is shared.
 
-Actual PHP child-process state is used for site status; the persisted status field is informational only. Each site keeps its allocated port, and ports saved by stopped sites are never given to new sites. Port conflicts with other software produce an actionable error rather than silently selecting a different saved site URL.
+   It creates a local database, points a copy of `wp-config.php` at it, and rewrites the live URL to `http://localhost:<port>` everywhere, including serialized PHP data and JSON-escaped block markup.
+4. **Work locally.** Start the site, edit files in the workspace folder, and log in at `/wp-admin/`.
+5. **Push it back.** Choose what to push: database, themes, plugins, uploads, or core files. PressDock then:
+   - checks whether the live site changed since your last sync (posts, orders, comments, or users) and makes you acknowledge that before it overwrites the live database
+   - backs up exactly what it will overwrite into `~/.pressdock/backups/` on the server, and keeps a local copy of the database backup
+   - uploads the changes, verifies them by size and SHA-256, applies them, and checks the site URL afterwards.
+6. **Undo if needed.** Every push is listed in the site's history with a **Restore** button. Restore puts the server back as it was, after backing up the current state first.
 
-If PressDock crashes, its PHP and MariaDB servers can keep running. On the next start PressDock reclaims them, but only when it can prove they are its own:
+**Refresh from cPanel** replaces the local copy with the current live site, backing up the local database first.
+
+### What a push never does
+
+- It never changes the server's `wp-config.php`, `.htaccess`, `.user.ini`, or `php.ini`.
+- It never touches database tables that belong to other sites or apps sharing the database.
+- It never deletes files on the server. Files you removed locally stay on the server.
+- It never pushes `.git`, `node_modules`, caches, or log files.
+
+## Multiple cPanel accounts
+
+Add as many accounts as you have. Each keeps its own credentials, trusted host key, and list of folders to scan. PressDock holds one SSH connection per account: work on the same account runs one step at a time, because shared hosts limit processes per account, while different accounts run in parallel. Each local site remembers which account and folder it came from. See [docs/cpanel-sync.md](docs/cpanel-sync.md) for the full model and the strategies behind it.
+
+## Local sites and database tools
+
+- **New blank site** creates a fresh WordPress install, for work that does not start from a live site.
+- **Export / Import** a site's local database as `.sql` or `.sql.gz`. An import backs up the current database first.
+- **Delete** moves the site folder to the Recycle Bin and removes its local database, database user, and saved secrets.
+
+Each site keeps its own port, and ports of stopped sites are never given to new sites. If PressDock crashes, its PHP and MariaDB servers can keep running. On the next start PressDock reclaims them, but only when it can prove they are its own:
 
 - **PHP:** the server must answer the site's secret health token, and its recorded PID must be `php.exe`.
 - **MariaDB:** the server must accept this installation's random root password.
 
 Any other process holding the port is reported, never stopped.
 
-## Git
+## Git (optional add-on)
 
-PressDock bundles MinGit and supports local initialization, status, HTTPS/SSH remote configuration, local commits, push, and pull. New repositories receive a local PressDock identity only when no identity is configured for that repository. Remote authentication uses Git's standard credential and SSH mechanisms; interactive terminal prompts are disabled in the desktop app and failures are reported in the UI.
+Git is not needed for anything above. To version a site's files, open the site, expand **Git**, and choose **Enable Git for this site**. PressDock uses its bundled MinGit, adds a `.gitignore` that excludes `wp-config.php` and uploads, and supports commit, push, and pull to a remote you choose. Remote authentication uses Git Credential Manager or SSH keys.
 
-The site list shows **Remote connected** only when the repository has a configured remote. A repository without one shows **Local only**.
+## Where things are stored
 
-## Remote connections and deployment (not yet available)
+```text
+Your workspace folder (any folder; it can be in OneDrive or Google Drive)
+  project1/            site files + pressdock.json (no passwords)
 
-Remote deployment is **not implemented** in this build. The **Add cPanel connection** dialog saves connection details: host names, usernames and paths go in PressDock's settings, and passwords and passphrases are encrypted with Electron `safeStorage`. Nothing is sent to or tested against a server.
-
-The source contains groundwork for a later project-scoped deployment model: discover many sites, inspect one, deploy one, across local, staging and production environments. The planned safeguards are production confirmation, URL replacement through WP-CLI, and deployment history. That groundwork is deliberately inert:
-
-- The SSH, file-transfer and WP-CLI managers throw a "not implemented" error unless a real implementation is injected. They never report a success they did not perform.
-- A deployment is refused unless a backup provider exists, and no provider exists yet.
-- The deployment, discovery and validation calls are not exposed to the app window.
-
-## Logs and troubleshooting
-
-Runtime logs are under the per-user PressDock `data/logs` directory. If PHP or MariaDB is missing or fails validation, the app reports that directly and does not fall back to a system installation. A MariaDB port conflict is reported with the selected port. If an active workspace is cloud-synced, keep the database files in PressDock's local app-data directory to avoid file-locking and sync conflicts.
-
-The WordPress setup page appearing on a new site's first open is expected. The local site is not ready for login until that setup is completed.
-
-## Development
-
-Builds currently target Windows x64 only. Build preparation downloads the pinned PHP, MariaDB, and MinGit Windows packages, verifies the official SHA-256 checksums, downloads current stable WordPress core, and verifies core files against WordPress.org's checksum API.
-
-Requirements for developers/build machines: Node.js 20+ and npm. No external Docker/PHP/MariaDB/Git installs are needed to run the Windows build's integration tests after runtime staging.
-
-```powershell
-npm install
-npm test
-npm start
+%APPDATA%\PressDock\PressDock\  (per-user app data)
+  data/mariadb/        local databases; keep out of cloud-synced folders
+  data/config/         encrypted credentials, php.ini, runtime settings
+  data/logs/           runtime and per-site PHP logs
+  backups/<site id>/   database backups taken at pulls, refreshes, imports, and pushes
 ```
 
-`npm test` runs unit tests, plus integration tests against real PHP, MariaDB, Git and WordPress when runtimes are staged in `build/runtime` (run `npm run prepare:win-runtime` first). The WordPress.org download test is skipped by default; `npm run test:network` includes it. `npm start` launches Electron through `scripts/start.js`, which clears `ELECTRON_RUN_AS_NODE`. VS Code terminals set that variable, and it would otherwise start Electron as plain Node.
+cPanel accounts are saved in `%APPDATA%\PressDock\pressdock.json`, without secrets. On each cPanel account, PressDock only writes to `~/.pressdock/` (mode 700): short-lived uploads in `tmp/`, and the last five push backups per project in `backups/`.
 
-The UI fonts (DM Sans and Space Grotesk, SIL OFL 1.1) are bundled in `assets/fonts`, so the app makes no font requests to the internet.
-
-Prepare verified runtime resources, then build the interactive installer and portable executable:
-
-```powershell
-npm run prepare:win-runtime
-npm run dist:win
-```
-
-The installer lets the user choose its installation directory. The portable executable can be placed in a chosen folder; persistent site/database data remains in the per-user application data directory. Build artifacts are written to `release/`. macOS/Linux runtimes and packages are not implemented.
-
-## Licensing
-
-PressDock application source is MIT-licensed; see [LICENSE](LICENSE). Bundled runtime projects retain their own licenses and upstream notices. See [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). Review GPL source-availability and notice obligations before redistributing a release; this documentation is not legal advice.
+Passwords and key passphrases are encrypted with Windows credential protection (Electron `safeStorage`). A live site's database password is read from its `wp-config.php` on the server when needed and is never saved on your computer.
 
 ## Current limitations
 
-- PHP version is fixed to the bundled 8.4 runtime; MariaDB uses one shared 11.8.9 instance; WordPress packaging pins the current version recorded in `runtime-manifest.json`.
-- PHP's built-in web server is a development server, not a production server.
-- The browser-based WordPress first-run setup is supported; an automated setup wizard inside PressDock is not implemented.
-- Database import/export, backups, snapshots, site deletion, SSL, custom domains, and upgrade/migration workflows are not implemented.
-- Git push/pull depend on normal remote credentials. No account/OAuth provider integration exists.
-- Remote cPanel/SSH deployment is not implemented; saved connections are stored for future use only.
-- Installer/portable builds and runtime integration tests target Windows x64. A clean-machine installer/portable acceptance test and a full reboot test are still required before claiming production readiness.
+- **Hosting:** SSH access is required. Hosts that only offer FTP are not supported yet; see the strategy notes in [docs/cpanel-sync.md](docs/cpanel-sync.md).
+- **Site types:** WordPress multisite networks are refused. So are sites whose WordPress Address and Site Address differ.
+- **Pushes:**
+  - Pushes send whole folders, not only changed files.
+  - Deleted files are not removed on the server.
+- **URLs:** the `www.` and non-`www.` forms of the live host are both rewritten when pulling. Other hostnames that also point at the site are not.
+- **Local server:** PHP's built-in web server is a development server. Local sites run on `http://localhost:<port>`, without SSL or custom domains.
+- **New sites:** new blank sites use the bundled WordPress version and finish setup in the browser.
+- **Platform:** Windows x64 only.
+- **Testing:** pull, push, restore, and refresh are tested end to end against a simulated cPanel account (Git Bash behind an SSH server, with a separate MariaDB as the host database). Try a staging copy on your real host before relying on it for production sites. A clean-machine installer test is also still to do.
+
+## Development
+
+Requirements: Windows x64, Node.js 20+, and Git for Windows (used by the cPanel integration test).
+
+```powershell
+npm install
+npm run prepare:win-runtime   # downloads and checksum-verifies PHP, MariaDB, MinGit, WP-CLI, WordPress
+npm test                      # unit + integration tests, including a full pull/push/restore round trip
+npm start
+npm run dist:win              # installer and portable build in release/
+npm run smoke:win             # launches the packaged app to check it starts
+```
+
+- `npm run test:network` also runs the test that downloads WordPress from WordPress.org.
+- Test files run one at a time, because several of them start their own MariaDB.
+- `npm start` goes through `scripts/start.js`, which clears `ELECTRON_RUN_AS_NODE`. VS Code terminals set that variable, and it would otherwise start Electron as plain Node.
+- The UI fonts (DM Sans and Space Grotesk, SIL OFL 1.1) are bundled in `assets/fonts`, so the app makes no font requests to the internet.
+
+## Licensing
+
+PressDock's own source is MIT-licensed; see [LICENSE](LICENSE). Bundled runtimes and dependencies keep their own licenses; see [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). MariaDB, Git for Windows, and WordPress are GPL-licensed. Before you publish installers, check your obligation to offer their source code. This is not legal advice.

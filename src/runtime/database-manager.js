@@ -2,7 +2,9 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { spawn } = require('node:child_process');
+const { pipeline } = require('node:stream/promises');
 const { promisify } = require('node:util');
 const { allocatePort, isPortAvailable } = require('./ports');
 const { startProcess, stopProcess, waitForExit } = require('./process-runner');
@@ -15,6 +17,16 @@ function siteDatabaseInfo(siteId, siteName) {
   const suffix = crypto.createHash('sha256').update(String(siteId)).digest('hex').slice(0, 8);
   const database = `pressdock_${cleanName}_${suffix}`;
   return { database, user: database, password: crypto.randomBytes(32).toString('hex') };
+}
+
+async function isGzipFile(filePath) {
+  const handle = await fs.promises.open(filePath, 'r');
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(2), 0, 2, 0);
+    return bytesRead === 2 && buffer[0] === 0x1f && buffer[1] === 0x8b;
+  } finally {
+    await handle.close();
+  }
 }
 
 function validateIdentifier(value) {
@@ -46,11 +58,86 @@ class DatabaseManager {
       .find((candidate) => fs.existsSync(candidate));
     const client = [path.join(bin, 'mariadb.exe'), path.join(bin, 'mysql.exe')]
       .find((candidate) => fs.existsSync(candidate));
+    const dump = [path.join(bin, 'mariadb-dump.exe'), path.join(bin, 'mysqldump.exe')]
+      .find((candidate) => fs.existsSync(candidate));
     return {
       initializer,
       client,
+      dump,
       server: path.join(bin, 'mariadbd.exe')
     };
+  }
+
+  clientArgs(extra = []) {
+    return ['--no-defaults', '--protocol=tcp', '--host=127.0.0.1', `--port=${this.port}`, '--user=root', ...extra];
+  }
+
+  // Streams a dump of one local database to a .sql or .sql.gz file.
+  async exportDatabase(databaseName, filePath) {
+    const database = validateIdentifier(databaseName);
+    if (!this.tools.dump) throw new Error('The bundled MariaDB dump tool is missing.');
+    await this.start();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const partial = `${filePath}.partial`;
+    const child = spawn(this.tools.dump, this.clientArgs([
+      '--default-character-set=utf8mb4', '--single-transaction', '--quick', '--hex-blob', '--skip-dump-date', database
+    ]), { cwd: this.mariadbRoot, env: { ...process.env, MYSQL_PWD: this.rootPassword }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr = (stderr + chunk).slice(-8000); });
+    const exited = new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code) => resolve(code));
+    });
+    const stages = [child.stdout];
+    if (filePath.endsWith('.gz')) stages.push(zlib.createGzip());
+    stages.push(fs.createWriteStream(partial));
+    try {
+      await pipeline(...stages);
+      const code = await exited;
+      if (code !== 0) throw new Error(stderr.replace(/^.*insecure passwordless login\.\s*$/m, '').trim() || `The database export exited with code ${code}.`);
+      fs.renameSync(partial, filePath);
+    } catch (error) {
+      fs.rmSync(partial, { force: true });
+      throw error;
+    }
+    return filePath;
+  }
+
+  // Streams a .sql or .sql.gz file into one local database.
+  async importDatabase(databaseName, filePath, { onBytes } = {}) {
+    const database = validateIdentifier(databaseName);
+    await this.start();
+    const child = spawn(this.tools.client, this.clientArgs([
+      '--default-character-set=utf8mb4', '--max-allowed-packet=256M', database
+    ]), { cwd: this.mariadbRoot, env: { ...process.env, MYSQL_PWD: this.rootPassword }, windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr = (stderr + chunk).slice(-8000); });
+    const exited = new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code) => resolve(code));
+    });
+    const input = fs.createReadStream(filePath);
+    if (onBytes) input.on('data', (chunk) => onBytes(chunk.length));
+    const stages = [input];
+    if (await isGzipFile(filePath)) stages.push(zlib.createGunzip());
+    stages.push(child.stdin);
+    const piped = pipeline(...stages).catch((error) => error);
+    const [pipeError, code] = await Promise.all([piped, exited]);
+    const detail = stderr.split(/\r?\n/).filter((line) => line && !/insecure passwordless login/.test(line)).join('\n').trim();
+    if (code !== 0) throw new Error(`The database import failed: ${detail || `exit code ${code}`}`);
+    if (pipeError && pipeError.code !== 'EPIPE') throw pipeError;
+    return { imported: true };
+  }
+
+  // Empties a site database before a full refresh from the server.
+  async dropAllTables(databaseName) {
+    const database = validateIdentifier(databaseName);
+    const tables = (await this.executeSql(`SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${database}';`))
+      .split(/\r?\n/).filter(Boolean);
+    if (!tables.length) return 0;
+    const quoted = tables.map((table) => `\`${database}\`.\`${table.replace(/`/g, '``')}\``).join(', ');
+    await this.executeSql(`SET FOREIGN_KEY_CHECKS = 0; DROP TABLE IF EXISTS ${quoted}; SET FOREIGN_KEY_CHECKS = 1;`, { timeoutMs: 60000 });
+    return tables.length;
   }
 
   async initialize() {
@@ -112,6 +199,8 @@ class DatabaseManager {
         `--datadir=${this.dataPath}`,
         `--port=${this.port}`,
         '--bind-address=127.0.0.1',
+        // Pulled sites often carry serialized options larger than the 16M default.
+        '--max-allowed-packet=256M',
         '--console'
       ],
       cwd: this.mariadbRoot,

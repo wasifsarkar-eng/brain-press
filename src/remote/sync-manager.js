@@ -1,0 +1,661 @@
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { pipeline } = require('node:stream/promises');
+const tar = require('tar');
+const { assertPathInAccount, findAccountForLink } = require('./accounts');
+const { HostKeyError, SshSession } = require('./ssh-session');
+const { SessionPool } = require('./session-pool');
+const { MysqlCompatTransform } = require('./sql-compat');
+const { buildUrlRewrite, parseSiteUrl } = require('./url-rewrite');
+const { adaptWpConfigForLocal, parseWpConfig } = require('./wp-config');
+const scripts = require('./remote-scripts');
+const { normalizeRemotePath, remoteProjectKey } = require('./shell');
+const { localSiteUrl } = require('../runtime/site-manager');
+
+// Files that describe one environment and must never travel between them.
+const NEVER_SYNC_ROOT = new Set(['wp-config.php', '.htaccess', '.user.ini', 'php.ini', 'pressdock.json', '.pressdock-router.php', '.git', '.gitignore', 'error_log']);
+const NEVER_PUSH_ANYWHERE = new Set(['.git', 'node_modules', '.DS_Store', 'Thumbs.db', 'error_log', 'debug.log']);
+const PUSH_SCOPES = ['database', 'themes', 'plugins', 'uploads', 'core'];
+const HISTORY_LIMIT = 20;
+const LOCAL_BACKUPS_KEPT = 10;
+
+function stamp(date = new Date()) {
+  return date.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+}
+
+function tabbedRows(text) {
+  return String(text).split(/\r?\n/).filter(Boolean).map((line) => line.split('\t'));
+}
+
+function parseStats(stdout) {
+  const stats = { serverVersion: null, siteUrl: null, home: null, posts: null, comments: null, users: null, tables: null };
+  for (const [label, ...values] of tabbedRows(stdout)) {
+    if (label === 'VERSION') stats.serverVersion = values[0] || null;
+    else if (label === 'SITEURL') stats.siteUrl = values[0] || null;
+    else if (label === 'HOME') stats.home = values[0] || null;
+    else if (label === 'POSTS') stats.posts = { count: Number(values[0]), lastModified: values[1] || '' };
+    else if (label === 'COMMENTS') stats.comments = { count: Number(values[0]), lastDate: values[1] || '' };
+    else if (label === 'USERS') stats.users = Number(values[0]);
+    else if (label === 'TABLES') stats.tables = { site: Number(values[0]), other: Number(values[1]), bytes: Number(values[2]) };
+  }
+  return stats;
+}
+
+function comparableUrl(url) {
+  const parsed = parseSiteUrl(url);
+  return `${parsed.host}/${parsed.segments.join('/')}`;
+}
+
+// Describes what changed on the server since PressDock last synced, so a push
+// cannot silently overwrite new orders, comments, or edits made on the live site.
+function describeDrift(baseline, current) {
+  if (!baseline) return ['PressDock has no record of the server state for this site, so it cannot tell whether the live database changed.'];
+  const changes = [];
+  if (baseline.posts && current.posts && (baseline.posts.count !== current.posts.count || baseline.posts.lastModified !== current.posts.lastModified)) {
+    changes.push(`Posts, pages, or orders changed on the server (${baseline.posts.count} → ${current.posts.count} items, last edit ${current.posts.lastModified || 'unknown'}).`);
+  }
+  if (baseline.comments && current.comments && (baseline.comments.count !== current.comments.count || baseline.comments.lastDate !== current.comments.lastDate)) {
+    changes.push(`Comments changed on the server (${baseline.comments.count} → ${current.comments.count}).`);
+  }
+  if (Number.isFinite(baseline.users) && Number.isFinite(current.users) && baseline.users !== current.users) {
+    changes.push(`User accounts changed on the server (${baseline.users} → ${current.users}).`);
+  }
+  return changes;
+}
+
+function baselineFrom(stats) {
+  return { posts: stats.posts, comments: stats.comments, users: stats.users, recordedAt: new Date().toISOString() };
+}
+
+async function sha256File(filePath) {
+  const hash = crypto.createHash('sha256');
+  await pipeline(fs.createReadStream(filePath), hash);
+  return hash.digest('hex');
+}
+
+class SyncManager {
+  constructor({ runtime, siteManager, getAccounts, onAccountsChanged, logger, sessionFactory }) {
+    this.runtime = runtime;
+    this.siteManager = siteManager;
+    this.getAccounts = getAccounts;
+    this.onAccountsChanged = onAccountsChanged || (() => {});
+    this.logger = logger;
+    this.sessionFactory = sessionFactory || (() => new SshSession({ logger }));
+    this.pool = new SessionPool({ openSession: (account) => this.openSession(account) });
+    this.discoveries = new Map();
+    this.siteLocks = new Set();
+  }
+
+  get paths() {
+    return this.runtime.paths;
+  }
+
+  account(accountId) {
+    const account = this.getAccounts().find((entry) => entry.id === accountId);
+    if (!account) throw new Error('That cPanel account is no longer configured.');
+    return account;
+  }
+
+  accountForSite(site) {
+    if (!site.remote) throw new Error(`${site.name} was not pulled from cPanel, so it has no server to push to.`);
+    const account = findAccountForLink(this.getAccounts(), site.remote);
+    if (!account) throw new Error(`Add the cPanel account ${site.remote.username}@${site.remote.host} again to sync ${site.name}.`);
+    return account;
+  }
+
+  async openSession(account) {
+    const secret = this.runtime.credentialStore.get(account.credentialId);
+    const options = {
+      host: account.host,
+      port: account.port,
+      username: account.username,
+      expectedFingerprint: account.hostKeyFingerprint || null
+    };
+    if (account.authType === 'key') {
+      try {
+        options.privateKey = fs.readFileSync(account.privateKeyPath);
+      } catch {
+        throw new Error(`The SSH key file ${account.privateKeyPath} could not be read.`);
+      }
+      options.passphrase = secret || undefined;
+    } else {
+      if (!secret) throw new Error('Enter the cPanel password for this account.');
+      options.password = secret;
+    }
+    const session = this.sessionFactory();
+    await session.connect(options);
+    return session;
+  }
+
+  // Connects once to check the login and SSH access. An unknown server returns
+  // its fingerprint so the user can confirm it before anything else happens.
+  async testAccount(accountId) {
+    const account = this.account(accountId);
+    try {
+      const result = await this.pool.run(account, (session) => session.runScript('printf "pressdock-ok\\t%s\\n" "$HOME"'));
+      const line = tabbedRows(result.stdout).find(([marker]) => marker === 'pressdock-ok');
+      if (!line) throw new Error('Shell access looks disabled for this cPanel account. Ask your host to enable SSH access.');
+      return { ok: true, home: line[1] || null, fingerprint: account.hostKeyFingerprint };
+    } catch (error) {
+      if (error instanceof HostKeyError && error.kind === 'unknown') {
+        return { ok: false, needsTrust: true, fingerprint: error.fingerprint };
+      }
+      throw error;
+    }
+  }
+
+  forgetAccount(accountId) {
+    this.pool.close(accountId);
+    this.discoveries.delete(accountId);
+  }
+
+  async discover(accountId) {
+    const account = this.account(accountId);
+    return this.pool.run(account, (session) => this.discoverWith(account, session));
+  }
+
+  async discoverWith(account, session) {
+    const result = await session.runScript(scripts.discoverScript(account.webRoots));
+    const projects = [];
+    const missingRoots = [];
+    for (const [type, remotePath, version, configLocation] of tabbedRows(result.stdout)) {
+      if (type === 'MISSING') {
+        missingRoots.push(remotePath);
+        continue;
+      }
+      if (!remotePath || !['WP', 'DIR'].includes(type)) continue;
+      let normalized;
+      try {
+        normalized = normalizeRemotePath(remotePath);
+      } catch {
+        continue;
+      }
+      projects.push({
+        path: normalized,
+        name: normalized.split('/').pop(),
+        isRoot: account.webRoots.includes(normalized),
+        wordpress: type === 'WP',
+        version: version || null,
+        configLocation: configLocation || null
+      });
+    }
+    const discovery = { accountId: account.id, scannedAt: new Date().toISOString(), projects, missingRoots };
+    this.discoveries.set(account.id, discovery);
+    return discovery;
+  }
+
+  // Everything PressDock needs to know about one remote site. The database
+  // password is kept inside the main process and never returned to the window.
+  async inspectInternal(account, remotePath, session) {
+    const sitePath = assertPathInAccount(account, remotePath);
+    // Discovery tells which sub-folders are separate sites to leave out of a
+    // root pull, so it is refreshed if this session has not scanned yet.
+    const discovery = this.discoveries.get(account.id) || await this.discoverWith(account, session);
+    const known = discovery?.projects.find((project) => project.path === sitePath);
+    const configLocation = known?.configLocation === 'parent' ? 'parent' : 'site';
+    const configText = (await session.runScript(scripts.readConfigScript(sitePath, configLocation))).stdout;
+    const config = parseWpConfig(configText);
+    if (config.multisite) throw new Error('This is a WordPress multisite network. PressDock currently syncs single sites only.');
+    const stats = parseStats((await session.runScript(scripts.databaseInfoScript(config, config.tablePrefix))).stdout);
+    if (!stats.siteUrl) throw new Error(`The ${config.tablePrefix}options table has no siteurl. Check the table prefix in wp-config.php.`);
+    const sizes = Object.fromEntries(tabbedRows((await session.runScript(scripts.sizeScript(sitePath))).stdout)
+      .map(([label, value]) => [label, Number(value) || 0]));
+    const warnings = [];
+    if (stats.home && comparableUrl(stats.home) !== comparableUrl(stats.siteUrl)) {
+      throw new Error(`This site's WordPress Address (${stats.siteUrl}) and Site Address (${stats.home}) differ. PressDock supports sites where they match.`);
+    }
+    if (stats.tables?.other > 0) {
+      warnings.push(`The database is shared with ${stats.tables.other} other table(s). PressDock only reads and writes tables starting with ${config.tablePrefix}.`);
+    }
+    const children = discovery?.projects.filter((project) => project.wordpress && project.path.startsWith(`${sitePath}/`)).map((project) => project.path) || [];
+    if (children.length) {
+      warnings.push(`${children.length} other WordPress site(s) live inside this folder and will be left out: ${children.map((child) => child.split('/').pop()).join(', ')}.`);
+    }
+    return { sitePath, configText, config, stats, sizes, warnings, children, siteUrl: stats.home || stats.siteUrl };
+  }
+
+  publicInspection(account, inspection) {
+    return {
+      accountId: account.id,
+      path: inspection.sitePath,
+      name: inspection.sitePath.split('/').pop(),
+      url: inspection.siteUrl,
+      database: inspection.config.database,
+      tablePrefix: inspection.config.tablePrefix,
+      serverVersion: inspection.stats.serverVersion,
+      posts: inspection.stats.posts?.count ?? null,
+      databaseBytes: inspection.stats.tables?.bytes ?? null,
+      totalKb: inspection.sizes.TOTAL ?? null,
+      uploadsKb: inspection.sizes.UPLOADS ?? null,
+      warnings: inspection.warnings
+    };
+  }
+
+  async inspect(accountId, remotePath) {
+    const account = this.account(accountId);
+    return this.pool.run(account, async (session) => this.publicInspection(account, await this.inspectInternal(account, remotePath, session)));
+  }
+
+  lockSite(siteId, operation) {
+    if (this.siteLocks.has(siteId)) return Promise.reject(new Error('Another pull or push is already running for this site.'));
+    this.siteLocks.add(siteId);
+    return Promise.resolve().then(operation).finally(() => this.siteLocks.delete(siteId));
+  }
+
+  transferDirectory() {
+    const directory = path.join(this.paths.cache, 'transfers', crypto.randomBytes(6).toString('hex'));
+    fs.mkdirSync(directory, { recursive: true });
+    return directory;
+  }
+
+  localBackupPath(siteId, label) {
+    const directory = path.join(this.paths.backups, siteId);
+    fs.mkdirSync(directory, { recursive: true });
+    return path.join(directory, `${stamp()}-${label}.sql.gz`);
+  }
+
+  pruneLocalBackups(siteId) {
+    const directory = path.join(this.paths.backups, siteId);
+    if (!fs.existsSync(directory)) return;
+    const files = fs.readdirSync(directory).filter((name) => name.endsWith('.sql.gz')).sort();
+    for (const name of files.slice(0, Math.max(0, files.length - LOCAL_BACKUPS_KEPT))) {
+      fs.rmSync(path.join(directory, name), { force: true });
+    }
+  }
+
+  async downloadTo(session, script, filePath, progress, label) {
+    let received = 0;
+    let lastReport = 0;
+    await session.runScript(script, {
+      stdout: fs.createWriteStream(filePath),
+      onStdoutBytes: (bytes) => {
+        received += bytes;
+        if (received - lastReport > 1024 * 1024) {
+          lastReport = received;
+          progress(label, received);
+        }
+      }
+    });
+    progress(label, received);
+    return received;
+  }
+
+  async extractSiteArchive(archivePath, folderPath) {
+    const rejected = [];
+    await tar.x({
+      file: archivePath,
+      cwd: folderPath,
+      strict: true,
+      preservePaths: false,
+      filter: (entryPath, entry) => {
+        const relative = entryPath.replace(/^(\.\/)+/, '');
+        if (!relative || relative === '.') return false;
+        const top = relative.split('/')[0];
+        if (!relative.includes('/') && NEVER_SYNC_ROOT.has(top)) return false;
+        if (top === '.git') return false;
+        const type = entry.type;
+        if (!['File', 'OldFile', 'ContiguousFile', 'Directory'].includes(type)) {
+          rejected.push(relative);
+          return false;
+        }
+        return true;
+      }
+    });
+    return { skippedLinks: rejected.length };
+  }
+
+  // Downloads the site's files and database from the server into a local site.
+  // With `site`, refreshes that existing local copy instead of creating one.
+  async pullInto({ account, session, inspection, folderPath, database, localUrl, includeFiles, includeUploads, progress }) {
+    const transfer = this.transferDirectory();
+    try {
+      let skippedLinks = 0;
+      if (includeFiles) {
+        progress('Downloading site files', 0);
+        const archivePath = path.join(transfer, 'files.tar.gz');
+        const excludes = inspection.children.map((child) => `./${child.slice(inspection.sitePath.length + 1)}`);
+        if (!includeUploads) excludes.push('./wp-content/uploads');
+        await this.downloadTo(session, scripts.archiveScript(inspection.sitePath, { excludes }), archivePath, progress, 'Downloading site files');
+        progress('Unpacking site files', null);
+        ({ skippedLinks } = await this.extractSiteArchive(archivePath, folderPath));
+        fs.rmSync(archivePath, { force: true });
+      }
+      progress('Exporting the server database', 0);
+      const dumpPath = path.join(transfer, 'database.sql.gz');
+      await this.downloadTo(session, scripts.dumpScript(inspection.config, inspection.config.tablePrefix), dumpPath, progress, 'Downloading the database');
+      progress('Importing the database locally', null);
+      await this.runtime.database.dropAllTables(database);
+      await this.runtime.database.importDatabase(database, dumpPath);
+      progress('Rewriting site URLs for local use', null);
+      const rewrite = buildUrlRewrite({ from: inspection.siteUrl, to: localUrl, matchWww: true });
+      await this.runtime.wpcli.rewriteUrls(folderPath, rewrite);
+      return { dumpPath, skippedLinks, transfer };
+    } catch (error) {
+      fs.rmSync(transfer, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  async pull({ accountId, remotePath, name, includeUploads = true, workspacePath, onProgress = () => {} }) {
+    const account = this.account(accountId);
+    const progress = (message, bytes) => onProgress({ phase: 'pull', message, bytes });
+    return this.pool.run(account, async (session) => {
+      progress('Reading the site configuration on the server', null);
+      const inspection = await this.inspectInternal(account, remotePath, session);
+      const reservation = await this.siteManager.reserve({ workspacePath, name: name || inspection.sitePath.split('/').pop() });
+      let transfer;
+      try {
+        const localUrl = reservation.url;
+        // Written first: the server copy of wp-config.php is never unpacked, and
+        // WP-CLI needs this one to rewrite URLs in the imported database.
+        fs.writeFileSync(path.join(reservation.folderPath, 'wp-config.php'), adaptWpConfigForLocal(inspection.configText, {
+          database: reservation.credentials.database,
+          user: reservation.credentials.user,
+          password: reservation.credentials.password,
+          host: reservation.credentials.host,
+          port: reservation.credentials.port,
+          url: localUrl
+        }));
+        const pulled = await this.pullInto({
+          account, session, inspection, folderPath: reservation.folderPath, database: reservation.credentials.database,
+          localUrl, includeFiles: true, includeUploads, progress
+        });
+        transfer = pulled.transfer;
+        const version = (fs.readFileSync(path.join(reservation.folderPath, 'wp-includes', 'version.php'), 'utf8')
+          .match(/\$wp_version\s*=\s*'([^']+)'/) || [])[1] || null;
+        const pulledAt = new Date().toISOString();
+        const site = this.siteManager.finalize(reservation, {
+          wordpressVersion: version,
+          tablePrefix: inspection.config.tablePrefix,
+          remote: {
+            accountId: account.id,
+            host: account.host,
+            username: account.username,
+            path: inspection.sitePath,
+            url: parseSiteUrl(inspection.siteUrl).normalized,
+            tablePrefix: inspection.config.tablePrefix,
+            includeUploads,
+            pulledAt,
+            baseline: baselineFrom(inspection.stats),
+            history: [{ id: stamp(), type: 'pull', at: pulledAt, message: `Pulled from ${account.label}` }]
+          }
+        });
+        const snapshot = this.localBackupPath(site.id, 'server-at-pull');
+        fs.renameSync(pulled.dumpPath, snapshot);
+        progress('Pull complete', null);
+        return { site, warnings: [...inspection.warnings, ...(pulled.skippedLinks ? [`${pulled.skippedLinks} symbolic link(s) on the server were skipped.`] : [])] };
+      } catch (error) {
+        await this.siteManager.discard(reservation);
+        throw error;
+      } finally {
+        if (transfer) fs.rmSync(transfer, { recursive: true, force: true });
+      }
+    });
+  }
+
+  // Replaces the local copy with the current server version. The local
+  // database is backed up first; local wp-config.php is kept.
+  async refresh(site, { includeFiles = true, includeUploads = site.remote?.includeUploads !== false, onProgress = () => {} } = {}) {
+    const account = this.accountForSite(site);
+    const progress = (message, bytes) => onProgress({ phase: 'refresh', message, bytes });
+    return this.lockSite(site.id, () => this.pool.run(account, async (session) => {
+      progress('Reading the site configuration on the server', null);
+      const inspection = await this.inspectInternal(account, site.remote.path, session);
+      if (inspection.config.tablePrefix !== site.database.tablePrefix) {
+        throw new Error(`The server now uses table prefix ${inspection.config.tablePrefix}, but this local copy uses ${site.database.tablePrefix}. Pull it again as a new site.`);
+      }
+      progress('Backing up the local database', null);
+      const localBackup = this.localBackupPath(site.id, 'local-before-refresh');
+      await this.runtime.database.exportDatabase(site.database.name, localBackup);
+      const wasRunning = this.runtime.php.getSiteStatus(site.id).running;
+      if (wasRunning) await this.siteManager.stop(site);
+      let pulled;
+      try {
+        pulled = await this.pullInto({
+          account, session, inspection, folderPath: site.folderPath, database: site.database.name,
+          localUrl: localSiteUrl(site), includeFiles, includeUploads, progress
+        });
+        fs.renameSync(pulled.dumpPath, this.localBackupPath(site.id, 'server-at-refresh'));
+      } finally {
+        if (pulled?.transfer) fs.rmSync(pulled.transfer, { recursive: true, force: true });
+        if (wasRunning) await this.siteManager.start(site).catch(() => {});
+      }
+      this.pruneLocalBackups(site.id);
+      const at = new Date().toISOString();
+      const updated = this.siteManager.updateConfig(site, (config) => {
+        config.remote.baseline = baselineFrom(inspection.stats);
+        config.remote.pulledAt = at;
+        config.remote.history = [{ id: stamp(), type: 'refresh', at, message: includeFiles ? 'Refreshed files and database from the server' : 'Refreshed the database from the server', localBackup: path.basename(localBackup) }, ...(config.remote.history || [])].slice(0, HISTORY_LIMIT);
+      });
+      progress('Refresh complete', null);
+      return { site: updated, warnings: inspection.warnings };
+    }));
+  }
+
+  confirmationText(site) {
+    return site.remote.path.split('/').pop();
+  }
+
+  async pushPreview(site) {
+    const account = this.accountForSite(site);
+    return this.pool.run(account, async (session) => {
+      const inspection = await this.inspectInternal(account, site.remote.path, session);
+      return {
+        accountLabel: account.label,
+        remotePath: site.remote.path,
+        remoteUrl: site.remote.url,
+        localUrl: localSiteUrl(site),
+        confirmationText: this.confirmationText(site),
+        drift: describeDrift(site.remote.baseline, inspection.stats),
+        warnings: inspection.warnings,
+        prefixMismatch: inspection.config.tablePrefix !== site.database.tablePrefix
+      };
+    });
+  }
+
+  pushPaths(site, scopes) {
+    const exists = (relative) => fs.existsSync(path.join(site.folderPath, relative));
+    const paths = [];
+    if (scopes.themes) paths.push('wp-content/themes');
+    if (scopes.plugins) paths.push('wp-content/plugins', 'wp-content/mu-plugins');
+    if (scopes.uploads) paths.push('wp-content/uploads');
+    if (scopes.core) {
+      for (const entry of fs.readdirSync(site.folderPath)) {
+        if (entry === 'wp-content' || NEVER_SYNC_ROOT.has(entry) || NEVER_PUSH_ANYWHERE.has(entry) || entry === 'README.md') continue;
+        paths.push(entry);
+      }
+      paths.push('wp-content/index.php', 'wp-content/languages');
+    }
+    return [...new Set(paths)].filter(exists);
+  }
+
+  async buildFilesArchive(site, paths, archivePath) {
+    await tar.c({
+      gzip: true,
+      file: archivePath,
+      cwd: site.folderPath,
+      portable: true,
+      filter: (entryPath) => {
+        const segments = entryPath.replace(/^(\.\/)+/, '').split('/');
+        if (segments.some((segment) => NEVER_PUSH_ANYWHERE.has(segment))) return false;
+        if (segments[0] === 'wp-content' && ['cache', 'upgrade'].includes(segments[1])) return false;
+        return !/\.log$/i.test(segments[segments.length - 1]);
+      }
+    }, paths);
+  }
+
+  async buildDatabaseFile(site, rewrite, outputPath) {
+    await this.runtime.database.start();
+    const exported = `${outputPath}.raw.sql`;
+    await this.runtime.wpcli.rewriteUrls(site.folderPath, rewrite, { exportPath: exported });
+    await pipeline(fs.createReadStream(exported), new MysqlCompatTransform(), zlib.createGzip(), fs.createWriteStream(outputPath));
+    fs.rmSync(exported, { force: true });
+  }
+
+  async uploadVerified(session, localPath, remotePath, progress, label) {
+    let sent = 0;
+    let lastReport = 0;
+    await session.upload(localPath, remotePath, {
+      onBytes: (bytes) => {
+        sent += bytes;
+        if (sent - lastReport > 1024 * 1024) {
+          lastReport = sent;
+          progress(label, sent);
+        }
+      }
+    });
+    const reported = Object.fromEntries(tabbedRows((await session.runScript(scripts.verifyUploadScript(remotePath))).stdout));
+    const size = fs.statSync(localPath).size;
+    if (Number(reported.SIZE) !== size) {
+      throw new Error(`The upload of ${path.basename(localPath)} was incomplete (${reported.SIZE ?? 0} of ${size} bytes arrived). Nothing was changed on the server.`);
+    }
+    if (reported.SHA256 && reported.SHA256 !== await sha256File(localPath)) {
+      throw new Error(`The upload of ${path.basename(localPath)} was corrupted in transit. Nothing was changed on the server.`);
+    }
+  }
+
+  async push(site, { scopes = {}, confirmation, acknowledgeDrift = false, onProgress = () => {} } = {}) {
+    const account = this.accountForSite(site);
+    const selected = Object.fromEntries(PUSH_SCOPES.map((scope) => [scope, Boolean(scopes[scope])]));
+    if (!Object.values(selected).some(Boolean)) throw new Error('Choose at least one part of the site to push.');
+    if (String(confirmation || '').trim() !== this.confirmationText(site)) {
+      throw new Error(`Type ${this.confirmationText(site)} to confirm the push.`);
+    }
+    const progress = (message, bytes) => onProgress({ phase: 'push', message, bytes });
+    return this.lockSite(site.id, () => this.pool.run(account, async (session) => {
+      progress('Checking the server for changes since your last sync', null);
+      const inspection = await this.inspectInternal(account, site.remote.path, session);
+      if (inspection.config.tablePrefix !== site.database.tablePrefix) {
+        throw new Error(`The server uses table prefix ${inspection.config.tablePrefix}, but this local copy uses ${site.database.tablePrefix}. Nothing was pushed.`);
+      }
+      const drift = describeDrift(site.remote.baseline, inspection.stats);
+      if (selected.database && drift.length && !acknowledgeDrift) {
+        throw new Error(`The live database changed since your last sync, and pushing the database would overwrite it:\n${drift.join('\n')}`);
+      }
+
+      const transfer = this.transferDirectory();
+      const operation = stamp();
+      const remoteUploads = [];
+      try {
+        const paths = selected.themes || selected.plugins || selected.uploads || selected.core ? this.pushPaths(site, selected) : [];
+        let filesRemote = null;
+        let databaseRemote = null;
+        if (paths.length) {
+          progress('Packing local files', null);
+          const archive = path.join(transfer, 'files.tar.gz');
+          await this.buildFilesArchive(site, paths, archive);
+          filesRemote = `.pressdock/tmp/${operation}-files.tar.gz`;
+          remoteUploads.push(filesRemote);
+          progress('Uploading files', 0);
+          await this.uploadVerified(session, archive, filesRemote, progress, 'Uploading files');
+        }
+        if (selected.database) {
+          progress('Preparing the database for the server', null);
+          const databaseFile = path.join(transfer, 'database.sql.gz');
+          await this.buildDatabaseFile(site, buildUrlRewrite({ from: localSiteUrl(site), to: site.remote.url }), databaseFile);
+          databaseRemote = `.pressdock/tmp/${operation}-database.sql.gz`;
+          remoteUploads.push(databaseRemote);
+          progress('Uploading the database', 0);
+          await this.uploadVerified(session, databaseFile, databaseRemote, progress, 'Uploading the database');
+        }
+        if (!filesRemote && !databaseRemote) throw new Error('Nothing in the selected parts exists locally, so there is nothing to push.');
+
+        const key = remoteProjectKey(site.remote.path);
+        const backupDir = `.pressdock/backups/${key}/${operation}`;
+        progress('Backing up the server, then applying your changes', null);
+        const applied = Object.fromEntries(tabbedRows((await session.runScript(scripts.applyScript({
+          sitePath: site.remote.path,
+          backupDir,
+          paths,
+          filesArchive: filesRemote,
+          databaseFile: databaseRemote,
+          db: inspection.config,
+          prefix: inspection.config.tablePrefix,
+          projectBackupRoot: `.pressdock/backups/${key}`
+        }))).stdout));
+
+        let localCopy = null;
+        if (selected.database) {
+          progress('Saving a local copy of the server backup', null);
+          localCopy = this.localBackupPath(site.id, 'server-before-push');
+          await session.exec(`cd "$HOME" && cat '${backupDir}/db.sql.gz'`, { stdout: fs.createWriteStream(localCopy) });
+          this.pruneLocalBackups(site.id);
+        }
+        const after = parseStats((await session.runScript(scripts.databaseInfoScript(inspection.config, inspection.config.tablePrefix))).stdout);
+        const warnings = [...inspection.warnings];
+        if (selected.database && applied.SITEURL && comparableUrl(applied.SITEURL) !== comparableUrl(site.remote.url)) {
+          warnings.push(`After the push the server reports its URL as ${applied.SITEURL}, not ${site.remote.url}.`);
+        }
+        const at = new Date().toISOString();
+        const parts = PUSH_SCOPES.filter((scope) => selected[scope]);
+        const updated = this.siteManager.updateConfig(site, (config) => {
+          config.remote.baseline = baselineFrom(after);
+          config.remote.lastPushedAt = at;
+          config.remote.history = [{
+            id: operation,
+            type: 'push',
+            at,
+            scopes: parts,
+            remoteBackup: operation,
+            localBackup: localCopy ? path.basename(localCopy) : null,
+            message: `Pushed ${parts.join(', ')} to ${account.label}`
+          }, ...(config.remote.history || [])].slice(0, HISTORY_LIMIT);
+        });
+        progress('Push complete', null);
+        return { site: updated, backup: operation, warnings };
+      } finally {
+        fs.rmSync(transfer, { recursive: true, force: true });
+        if (remoteUploads.length) await session.runScript(scripts.removeFilesScript(remoteUploads)).catch(() => {});
+      }
+    }));
+  }
+
+  // Puts a server backup made before an earlier push back in place. The current
+  // server state is backed up first, so a restore can itself be undone.
+  async restore(site, backupId, { confirmation, onProgress = () => {} } = {}) {
+    const account = this.accountForSite(site);
+    if (!/^\d{8}-\d{6}$/.test(String(backupId))) throw new Error('That backup id is not valid.');
+    if (String(confirmation || '').trim() !== this.confirmationText(site)) {
+      throw new Error(`Type ${this.confirmationText(site)} to confirm the restore.`);
+    }
+    const progress = (message, bytes) => onProgress({ phase: 'restore', message, bytes });
+    return this.lockSite(site.id, () => this.pool.run(account, async (session) => {
+      const key = remoteProjectKey(site.remote.path);
+      const source = `.pressdock/backups/${key}/${backupId}`;
+      const manifest = tabbedRows((await session.runScript(scripts.readManifestScript(source))).stdout);
+      const hasDatabase = manifest.some(([marker]) => marker === 'DB');
+      const hasFiles = manifest.some(([marker]) => marker === 'FILES');
+      const paths = manifest.filter(([marker]) => marker === 'PATH').map(([, entry]) => entry);
+      const inspection = await this.inspectInternal(account, site.remote.path, session);
+      const operation = stamp();
+      progress('Backing up the current server state, then restoring', null);
+      await session.runScript(scripts.applyScript({
+        sitePath: site.remote.path,
+        backupDir: `.pressdock/backups/${key}/${operation}`,
+        paths,
+        filesArchive: hasFiles ? `${source}/files.tar.gz` : null,
+        databaseFile: hasDatabase ? `${source}/db.sql.gz` : null,
+        db: inspection.config,
+        prefix: inspection.config.tablePrefix,
+        projectBackupRoot: `.pressdock/backups/${key}`,
+        keepBackups: 6
+      }));
+      const after = parseStats((await session.runScript(scripts.databaseInfoScript(inspection.config, inspection.config.tablePrefix))).stdout);
+      const at = new Date().toISOString();
+      const updated = this.siteManager.updateConfig(site, (config) => {
+        config.remote.baseline = baselineFrom(after);
+        config.remote.history = [{ id: operation, type: 'restore', at, remoteBackup: operation, message: `Restored the server backup from ${backupId}` }, ...(config.remote.history || [])].slice(0, HISTORY_LIMIT);
+      });
+      progress('Restore complete', null);
+      return { site: updated, backup: operation };
+    }));
+  }
+
+  close() {
+    this.pool.closeAll();
+  }
+}
+
+module.exports = { PUSH_SCOPES, SyncManager, describeDrift, parseStats, stamp };

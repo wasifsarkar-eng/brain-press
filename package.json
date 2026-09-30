@@ -1,20 +1,22 @@
 {
   "name": "pressdock",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "author": "PressDock contributors",
-  "description": "An open-source, local-first WordPress development workspace manager.",
+  "description": "Pull WordPress sites from cPanel, work on them locally, and push them back safely.",
   "main": "src/main.js",
   "scripts": {
     "start": "node scripts/start.js",
     "dev": "node scripts/start.js",
-    "test": "node --test",
-    "test:network": "node -e \"process.env.PRESSDOCK_NETWORK_TESTS='1'; require('node:child_process').execFileSync(process.execPath, ['--test'], { stdio: 'inherit' })\"",
+    "test": "node --test --test-concurrency=1",
+    "test:network": "node -e \"process.env.PRESSDOCK_NETWORK_TESTS='1'; require('node:child_process').execFileSync(process.execPath, ['--test', '--test-concurrency=1'], { stdio: 'inherit' })\"",
     "smoke:win": "node scripts/smoke-packaged-app.js",
     "prepare:win-runtime": "node scripts/prepare-win-runtime.js",
     "dist:win": "node scripts/prepare-win-runtime.js && node scripts/build-win.js"
   },
   "dependencies": {
+    "ssh2": "^1.17.0",
+    "tar": "^7.5.22",
     "yauzl": "^3.2.0"
   },
   "devDependencies": {
@@ -24,6 +26,7 @@
   "build": {
     "appId": "com.pressdock.desktop",
     "productName": "PressDock",
+    "npmRebuild": false,
     "directories": {
       "output": "release"
     },

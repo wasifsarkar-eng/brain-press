@@ -86,12 +86,31 @@ function makeSiteConfig({ id, name, slug, wordpressVersion, database, port, crea
   };
 }
 
+const GIT_IGNORE = [
+  'wp-config.php',
+  '.pressdock-router.php',
+  '*.log',
+  'wp-content/cache/',
+  'wp-content/upgrade/',
+  'wp-content/uploads/*',
+  '!wp-content/uploads/.gitkeep',
+  ''
+].join('\n');
+
+function writeJsonAtomic(filePath, value) {
+  const temp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`);
+  fs.renameSync(temp, filePath);
+}
+
 class SiteManager {
-  constructor({ runtime, gitInit }) {
+  constructor({ runtime }) {
     this.runtime = runtime;
-    this.gitInit = gitInit;
     this.running = new Map();
     this.queues = new Map();
+    // Ports promised to sites that are still being created or pulled, which
+    // have no pressdock.json yet.
+    this.pendingPorts = new Set();
   }
 
   // Runs start/stop/restart for one site one at a time, so repeated clicks
@@ -118,67 +137,119 @@ class SiteManager {
     return resolved;
   }
 
-  async create({ workspacePath, name, wordpressVersion = 'latest', initializeGit = true }) {
-    await this.runtime.initialize();
-    const workspace = this.assertWorkspace(workspacePath);
-    const slug = siteSlug(name);
-    const folderPath = path.resolve(workspace, slug);
-    const relative = path.relative(workspace, folderPath);
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('The site path is outside the selected workspace.');
-    if (fs.existsSync(folderPath)) throw new Error('A folder with that name already exists in this workspace.');
+  // Claims a workspace folder, a port, and a dedicated local database for a new
+  // site. The caller fills the folder (fresh WordPress or a cPanel pull) and
+  // then calls finalize(), or discard() on failure.
+  reserve({ workspacePath, name }) {
+    return this.serialize('__reserve__', async () => {
+      await this.runtime.initialize();
+      const workspace = this.assertWorkspace(workspacePath);
+      const displayName = String(name || '').trim();
+      const slug = siteSlug(displayName);
+      const folderPath = path.resolve(workspace, slug);
+      const relative = path.relative(workspace, folderPath);
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('The site path is outside the selected workspace.');
+      if (fs.existsSync(folderPath)) throw new Error(`A folder named "${slug}" already exists in this workspace. Choose another local name.`);
 
-    fs.mkdirSync(folderPath, { recursive: false });
-    let credentials;
+      fs.mkdirSync(folderPath, { recursive: false });
+      const reservation = { id: crypto.randomUUID(), name: displayName, slug, folderPath, port: null, credentials: null };
+      try {
+        await this.runtime.database.start();
+        // Stopped sites keep their saved port, so it must not be handed out again.
+        const reserved = [...this.list(workspace).map((site) => site.port), ...this.pendingPorts];
+        reservation.port = await allocatePort({ ...SITE_PORT_RANGE, excluded: reserved });
+        this.pendingPorts.add(reservation.port);
+        reservation.credentials = await this.runtime.database.createSiteDatabase(reservation.id, displayName);
+        this.runtime.credentialStore.set(`site-${reservation.id}`, reservation.credentials.password);
+        reservation.url = localSiteUrl(reservation);
+        return reservation;
+      } catch (error) {
+        await this.discard(reservation);
+        throw error;
+      }
+    });
+  }
+
+  async discard(reservation) {
+    if (reservation.port) this.pendingPorts.delete(reservation.port);
+    const credentials = reservation.credentials;
+    if (credentials?.database) {
+      try { await this.runtime.database.dropSiteDatabase(credentials.database, credentials.user); } catch {}
+    }
+    try { this.runtime.credentialStore.delete(`site-${reservation.id}`); } catch {}
+    fs.rmSync(reservation.folderPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+  }
+
+  finalize(reservation, { wordpressVersion, tablePrefix = 'wp_', remote = null }) {
+    const site = makeSiteConfig({
+      id: reservation.id,
+      name: reservation.name,
+      slug: reservation.slug,
+      wordpressVersion,
+      database: reservation.credentials,
+      port: reservation.port,
+      createdAt: new Date().toISOString()
+    });
+    site.database.tablePrefix = tablePrefix;
+    if (remote) site.remote = remote;
+    fs.writeFileSync(path.join(reservation.folderPath, SITE_CONFIG_FILE), `${JSON.stringify(site, null, 2)}\n`, { flag: 'wx' });
+    this.pendingPorts.delete(reservation.port);
+    return this.readSite(reservation.folderPath);
+  }
+
+  async create({ workspacePath, name, wordpressVersion = 'latest' }) {
+    const reservation = await this.reserve({ workspacePath, name });
     try {
-      await this.runtime.database.start();
-      // Stopped sites keep their saved port, so it must not be handed out again.
-      const reserved = this.list(workspace).map((site) => site.port);
-      const port = await allocatePort({ ...SITE_PORT_RANGE, excluded: reserved });
-      const wordpress = await this.runtime.wordpress.createSiteFiles(folderPath, wordpressVersion);
-      const id = crypto.randomUUID();
-      credentials = await this.runtime.database.createSiteDatabase(id, name);
-      const credentialId = `site-${id}`;
-      this.runtime.credentialStore.set(credentialId, credentials.password);
-      const site = makeSiteConfig({
-        id,
-        name: String(name).trim(),
-        slug,
-        wordpressVersion: wordpress.version,
-        database: credentials,
-        port,
-        createdAt: new Date().toISOString()
-      });
-      site.database.credentialId = credentialId;
+      const wordpress = await this.runtime.wordpress.createSiteFiles(reservation.folderPath, wordpressVersion);
       const wpConfig = createWpConfig({
-        database: credentials,
-        domain: site.domain,
-        tablePrefix: site.database.tablePrefix,
+        database: reservation.credentials,
+        domain: reservation.url,
+        tablePrefix: 'wp_',
         salts: Array.from({ length: 8 }, () => crypto.randomBytes(48).toString('base64'))
       });
-      fs.writeFileSync(path.join(folderPath, 'wp-config.php'), wpConfig, { flag: 'wx' });
-      fs.writeFileSync(path.join(folderPath, SITE_CONFIG_FILE), `${JSON.stringify(site, null, 2)}\n`, { flag: 'wx' });
-      fs.writeFileSync(path.join(folderPath, 'README.md'), `# ${site.name}\n\nLocal WordPress site managed by PressDock.\n\n- URL: ${site.domain}\n- WordPress: ${site.wordpressVersion}\n- PHP: ${site.phpVersion}\n- Git: local repository\n`);
-      fs.writeFileSync(path.join(folderPath, '.gitignore'), 'wp-config.php\n.pressdock-router.php\n*.log\nwp-content/uploads/*\n!wp-content/uploads/.gitkeep\n');
-      fs.mkdirSync(path.join(folderPath, 'wp-content', 'uploads'), { recursive: true });
-      fs.writeFileSync(path.join(folderPath, 'wp-content', 'uploads', '.gitkeep'), '');
-
-      let gitConnected = false;
-      if (initializeGit && this.gitInit) {
-        try {
-          await this.gitInit(folderPath);
-          gitConnected = true;
-        } catch (error) {
-          this.runtime.logger?.warn('site-git-init-failed', { siteId: id, message: error.message });
-        }
-      }
-      return { ...site, folderPath, gitConnected };
+      fs.writeFileSync(path.join(reservation.folderPath, 'wp-config.php'), wpConfig, { flag: 'wx' });
+      fs.mkdirSync(path.join(reservation.folderPath, 'wp-content', 'uploads'), { recursive: true });
+      return this.finalize(reservation, { wordpressVersion: wordpress.version });
     } catch (error) {
-      if (credentials?.database) {
-        try { await this.runtime.database.dropSiteDatabase(credentials.database, credentials.user); } catch {}
-      }
-      fs.rmSync(folderPath, { recursive: true, force: true });
+      await this.discard(reservation);
       throw error;
     }
+  }
+
+  // Applies a change to a site's pressdock.json and returns the updated site.
+  updateConfig(site, mutate) {
+    const configPath = path.join(site.folderPath, SITE_CONFIG_FILE);
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    if (config.id !== site.id) throw new Error('The selected site configuration is missing or invalid.');
+    mutate(config);
+    writeJsonAtomic(configPath, config);
+    return this.readSite(site.folderPath);
+  }
+
+  // Removes the site's database, database user, and stored secrets. The folder
+  // is handed to removeFolder so the app can move it to the Recycle Bin.
+  delete(site, { removeFolder }) {
+    return this.serialize(site.id, async () => {
+      const config = this.readSite(site.folderPath);
+      if (!config || config.id !== site.id) throw new Error('The selected site configuration is missing or invalid.');
+      await this.runtime.php.stopSite(config.id);
+      this.running.delete(config.id);
+      await this.runtime.database.start();
+      await this.runtime.database.dropSiteDatabase(config.database.name, config.database.user || config.database.name);
+      for (const key of [`site-${config.id}`, `health-${config.id}`]) {
+        try { this.runtime.credentialStore.delete(key); } catch {}
+      }
+      await removeFolder(config.folderPath);
+      return { deleted: true, id: config.id };
+    });
+  }
+
+  async enableGit(site) {
+    const config = this.readSite(site.folderPath);
+    if (!config || config.id !== site.id) throw new Error('The selected site configuration is missing or invalid.');
+    const ignorePath = path.join(config.folderPath, '.gitignore');
+    if (!fs.existsSync(ignorePath)) fs.writeFileSync(ignorePath, GIT_IGNORE);
+    return this.runtime.git.init(config.folderPath);
   }
 
   readSite(folderPath) {
@@ -242,15 +313,15 @@ class SiteManager {
       });
       this.running.set(config.id, { port: config.port, token, pid: result.pid });
       await this.waitForSite(config.port, token);
-      config.runtime.status = 'running';
-      config.runtime.pid = result.pid;
-      fs.writeFileSync(path.join(config.folderPath, SITE_CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`);
-      return this.toPublicSite(config);
+      this.updateConfig(config, (stored) => {
+        stored.runtime = { status: 'running', pid: result.pid };
+      });
+      return this.toPublicSite(this.readSite(config.folderPath));
     } catch (error) {
       await this.runtime.php.stopSite(config.id).catch(() => {});
-      config.runtime.status = 'stopped';
-      delete config.runtime.pid;
-      fs.writeFileSync(path.join(config.folderPath, SITE_CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`);
+      this.updateConfig(config, (stored) => {
+        stored.runtime = { status: 'stopped' };
+      });
       throw error;
     }
   }
@@ -339,10 +410,9 @@ require $documentRoot . DIRECTORY_SEPARATOR . 'index.php';
     if (!config || config.id !== site.id) throw new Error('The selected site configuration is missing or invalid.');
     await this.runtime.php.stopSite(config.id);
     this.running.delete(config.id);
-    config.runtime.status = 'stopped';
-    delete config.runtime.pid;
-    fs.writeFileSync(path.join(config.folderPath, SITE_CONFIG_FILE), `${JSON.stringify(config, null, 2)}\n`);
-    return this.toPublicSite(config);
+    return this.toPublicSite(this.updateConfig(config, (stored) => {
+      stored.runtime = { status: 'stopped' };
+    }));
   }
 
   toPublicSite(site) {
@@ -354,4 +424,4 @@ require $documentRoot . DIRECTORY_SEPARATOR . 'index.php';
   }
 }
 
-module.exports = { SITE_CONFIG_FILE, SiteManager, createWpConfig, hasGitRemote, localSiteUrl, makeSiteConfig, siteSlug };
+module.exports = { SITE_CONFIG_FILE, SiteManager, createWpConfig, hasGitRemote, localSiteUrl, makeSiteConfig, siteSlug, writeJsonAtomic };

@@ -120,7 +120,7 @@ test('standalone site create/start/stop/restart runs real WordPress without Dock
     isPackaged: usePackagedRuntime,
     safeStorage: createTestSafeStorage()
   });
-  const manager = new SiteManager({ runtime, gitInit: (folderPath) => runtime.git.init(folderPath) });
+  const manager = new SiteManager({ runtime });
   context.after(async () => {
     await runtime.stopAll().catch(() => {});
     fs.rmSync(tempRoot, { recursive: true, force: true });
@@ -133,7 +133,11 @@ test('standalone site create/start/stop/restart runs real WordPress without Dock
   assert.equal(fs.existsSync(path.join(site.folderPath, 'wp-includes', 'version.php')), true);
   assert.equal(fs.existsSync(path.join(site.folderPath, 'wp-config.php')), true);
   assert.equal(fs.existsSync(path.join(site.folderPath, 'pressdock.json')), true);
+  // Git is an optional add-on, enabled per site.
+  assert.equal(fs.existsSync(path.join(site.folderPath, '.git')), false);
+  await manager.enableGit(site);
   assert.equal(fs.existsSync(path.join(site.folderPath, '.git')), true);
+  assert.match(fs.readFileSync(path.join(site.folderPath, '.gitignore'), 'utf8'), /^wp-config\.php$/m);
   assert.equal(fs.existsSync(path.join(site.folderPath, 'compose.yaml')), false);
   assert.equal(fs.existsSync(path.join(userDataPath, 'PressDock', 'data', 'mariadb')), true);
 
@@ -212,7 +216,7 @@ test('a new session reclaims database and PHP servers orphaned by a crashed sess
   });
 
   await crashed.initialize();
-  const site = await crashedSites.create({ workspacePath, name: 'Crash Test', initializeGit: false });
+  const site = await crashedSites.create({ workspacePath, name: 'Crash Test' });
   await crashedSites.start(site);
   const orphanedPhp = crashed.php.getSiteStatus(site.id).pid;
 

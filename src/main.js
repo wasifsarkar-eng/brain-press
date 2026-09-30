@@ -3,17 +3,23 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { RuntimeManager } = require('./runtime/runtime-manager');
 const { SiteManager, localSiteUrl } = require('./runtime/site-manager');
-const { buildConnection } = require('./runtime/connections');
+const { buildAccount, publicAccount } = require('./remote/accounts');
+const { SyncManager } = require('./remote/sync-manager');
 
 const stateFile = () => path.join(app.getPath('userData'), 'pressdock.json');
-let state = { workspacePath: '', sites: [], connections: [] };
+let state = { workspacePath: '', sites: [], accounts: [] };
 let runtimeManager;
 let siteManager;
+let syncManager;
+let mainWindow;
 let isQuitting = false;
 
 function saveState() {
   fs.mkdirSync(path.dirname(stateFile()), { recursive: true });
-  fs.writeFileSync(stateFile(), JSON.stringify(state, null, 2));
+  const { sites, ...persisted } = state;
+  const temp = `${stateFile()}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(persisted, null, 2));
+  fs.renameSync(temp, stateFile());
 }
 
 function loadState() {
@@ -22,15 +28,26 @@ function loadState() {
   } catch {
     // A missing or unreadable state file starts with a fresh local workspace.
   }
-  if (!state.workspacePath) {
-    state.workspacePath = path.join(app.getPath('documents'), 'PressDock');
-  }
+  if (!state.workspacePath) state.workspacePath = path.join(app.getPath('documents'), 'PressDock');
+  if (!Array.isArray(state.accounts)) state.accounts = [];
   fs.mkdirSync(state.workspacePath, { recursive: true });
+}
+
+// Connections saved by earlier versions were never usable; their encrypted
+// secrets are removed once and replaced by cPanel accounts.
+function retireLegacyConnections() {
+  if (!Array.isArray(state.connections)) return;
+  for (const connection of state.connections) {
+    for (const key of [connection?.cpanel?.credentialId, connection?.ssh?.credentialId].filter(Boolean)) {
+      try { runtimeManager.credentialStore.delete(key); } catch {}
+    }
+  }
+  delete state.connections;
   saveState();
 }
 
 function createWindow() {
-  const window = new BrowserWindow({
+  mainWindow = new BrowserWindow({
     width: 1480,
     height: 940,
     minWidth: 1024,
@@ -44,18 +61,27 @@ function createWindow() {
       sandbox: true
     }
   });
-  window.loadFile(path.join(__dirname, '..', 'index.html'));
+  mainWindow.loadFile(path.join(__dirname, '..', 'index.html'));
+}
+
+function sendProgress(operation, event) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pressdock:progress', { operation, ...event });
 }
 
 function requireSite(siteId) {
   const site = state.sites.find((entry) => entry.id === siteId);
   if (!site || !fs.existsSync(site.folderPath)) throw new Error('That site folder could not be found.');
-  return site;
+  return siteManager.readSite(site.folderPath) || site;
+}
+
+function requireAccount(accountId) {
+  const account = state.accounts.find((entry) => entry.id === String(accountId));
+  if (!account) throw new Error('That cPanel account is no longer configured.');
+  return account;
 }
 
 function refreshSites() {
   state.sites = siteManager.list(state.workspacePath);
-  saveState();
   return state.sites;
 }
 
@@ -68,116 +94,223 @@ async function publicState() {
   } catch (error) {
     runtime = { ready: false, error: error.message };
   }
-  return { ...state, runtime };
+  return {
+    workspacePath: state.workspacePath,
+    sites: state.sites.map((site) => siteManager.toPublicSite(site)),
+    accounts: state.accounts.map(publicAccount),
+    runtime
+  };
+}
+
+function linkProjects(account, discovery) {
+  return {
+    ...discovery,
+    projects: discovery.projects.map((project) => {
+      const local = state.sites.find((site) => site.remote?.host === account.host
+        && site.remote?.username === account.username && site.remote?.path === project.path);
+      return { ...project, localSiteId: local?.id || null, localSiteName: local?.name || null };
+    })
+  };
 }
 
 function registerHandlers() {
   ipcMain.handle('app:get-state', publicState);
 
   ipcMain.handle('workspace:choose', async () => {
-    const result = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] });
+    const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'] });
     if (result.canceled || !result.filePaths[0]) return publicState();
     state.workspacePath = result.filePaths[0];
     saveState();
-    refreshSites();
     return publicState();
   });
 
+  // --- Local sites
   ipcMain.handle('site:create', async (_event, rawName) => {
-    const site = await siteManager.create({
-      workspacePath: state.workspacePath,
-      name: String(rawName || ''),
-      initializeGit: true
-    });
-    refreshSites();
-    return { ...(await publicState()), createdSiteId: site.id };
+    const site = await siteManager.create({ workspacePath: state.workspacePath, name: String(rawName || '') });
+    return { ...(await publicState()), selectedSiteId: site.id };
   });
 
   ipcMain.handle('site:start', async (_event, siteId) => {
-    const site = requireSite(siteId);
-    await siteManager.start(site);
-    refreshSites();
+    await siteManager.start(requireSite(siteId));
     return publicState();
   });
 
   ipcMain.handle('site:stop', async (_event, siteId) => {
-    const site = requireSite(siteId);
-    await siteManager.stop(site);
-    refreshSites();
+    await siteManager.stop(requireSite(siteId));
     return publicState();
   });
 
   ipcMain.handle('site:restart', async (_event, siteId) => {
-    const site = requireSite(siteId);
-    await siteManager.restart(site);
-    refreshSites();
+    await siteManager.restart(requireSite(siteId));
     return publicState();
-  });
-
-  ipcMain.handle('runtime:get-status', async () => runtimeManager.getStatus());
-
-  ipcMain.handle('connection:save', async (_event, rawConnection) => {
-    const connections = Array.isArray(state.connections) ? state.connections : [];
-    const next = buildConnection(rawConnection || {}, connections);
-
-    if (rawConnection?.cpanelPassword) {
-      runtimeManager.credentialStore.set(next.cpanel.credentialId, String(rawConnection.cpanelPassword));
-    }
-    if (rawConnection?.sshPassphrase) {
-      runtimeManager.credentialStore.set(next.ssh.credentialId, String(rawConnection.sshPassphrase));
-    }
-
-    state.connections = [...connections.filter((entry) => entry.id !== next.id), next];
-    saveState();
-    return publicState();
-  });
-
-  // Remote validation, cPanel discovery, and deployment are intentionally not
-  // exposed to the window until they are backed by real SSH/cPanel clients.
-
-  ipcMain.handle('runtime:stop-all', async () => {
-    await runtimeManager.stopAll();
-    refreshSites();
-    return publicState();
-  });
-
-  ipcMain.handle('site:git-status', async (_event, siteId) => {
-    const site = requireSite(siteId);
-    return runtimeManager.git.status(site.folderPath);
-  });
-
-  ipcMain.handle('site:git-connect', async (_event, siteId, rawUrl) => {
-    const site = requireSite(siteId);
-    await runtimeManager.git.connectRemote(site.folderPath, rawUrl);
-    refreshSites();
-    return publicState();
-  });
-
-  ipcMain.handle('site:git-commit', async (_event, siteId, rawMessage) => {
-    const site = requireSite(siteId);
-    return runtimeManager.git.commit(site.folderPath, rawMessage);
-  });
-
-  ipcMain.handle('site:git-push', async (_event, siteId) => {
-    const site = requireSite(siteId);
-    return runtimeManager.git.push(site.folderPath);
-  });
-
-  ipcMain.handle('site:git-pull', async (_event, siteId) => {
-    const site = requireSite(siteId);
-    return runtimeManager.git.pull(site.folderPath);
   });
 
   ipcMain.handle('site:open-folder', async (_event, siteId) => {
-    const site = requireSite(siteId);
-    const error = await shell.openPath(site.folderPath);
+    const error = await shell.openPath(requireSite(siteId).folderPath);
     if (error) throw new Error(error);
   });
 
   ipcMain.handle('site:open-url', async (_event, siteId) => {
-    const site = requireSite(siteId);
-    await shell.openExternal(localSiteUrl(site));
+    await shell.openExternal(localSiteUrl(requireSite(siteId)));
   });
+
+  ipcMain.handle('site:open-live-url', async (_event, siteId) => {
+    const url = requireSite(siteId).remote?.url;
+    if (!url || !/^https?:\/\//.test(url)) throw new Error('This site has no live address.');
+    await shell.openExternal(new URL(url).toString());
+  });
+
+  ipcMain.handle('site:delete', async (_event, siteId, confirmation) => {
+    const site = requireSite(siteId);
+    if (String(confirmation || '').trim() !== site.slug) throw new Error(`Type ${site.slug} to confirm deleting this local site.`);
+    await siteManager.delete(site, { removeFolder: (folder) => shell.trashItem(folder) });
+    return publicState();
+  });
+
+  ipcMain.handle('site:db-export', async (_event, siteId) => {
+    const site = requireSite(siteId);
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: 'Export database',
+      defaultPath: `${site.slug}-${new Date().toISOString().slice(0, 10)}.sql.gz`,
+      filters: [{ name: 'Compressed SQL', extensions: ['gz'] }, { name: 'SQL', extensions: ['sql'] }]
+    });
+    if (result.canceled || !result.filePath) return null;
+    await runtimeManager.database.exportDatabase(site.database.name, result.filePath);
+    return result.filePath;
+  });
+
+  ipcMain.handle('site:db-import', async (_event, siteId) => {
+    const site = requireSite(siteId);
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Import database',
+      properties: ['openFile'],
+      filters: [{ name: 'SQL dumps', extensions: ['sql', 'gz'] }]
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const backup = syncManager.localBackupPath(site.id, 'local-before-import');
+    await runtimeManager.database.exportDatabase(site.database.name, backup);
+    await runtimeManager.database.importDatabase(site.database.name, result.filePaths[0]);
+    syncManager.pruneLocalBackups(site.id);
+    return { imported: result.filePaths[0], backup };
+  });
+
+  ipcMain.handle('site:open-backups', async (_event, siteId) => {
+    const directory = path.join(runtimeManager.paths.backups, requireSite(siteId).id);
+    fs.mkdirSync(directory, { recursive: true });
+    const error = await shell.openPath(directory);
+    if (error) throw new Error(error);
+  });
+
+  // --- cPanel accounts
+  ipcMain.handle('account:save', async (_event, form) => {
+    const input = form || {};
+    const next = buildAccount(input, state.accounts);
+    const isNew = !state.accounts.some((account) => account.id === next.id);
+    const secret = String(input.secret || '');
+    if (secret) runtimeManager.credentialStore.set(next.credentialId, secret);
+    else if (isNew && next.authType === 'password') throw new Error('Enter the cPanel password for this account.');
+    if (!isNew && input.authType !== undefined && next.authType === 'key' && !secret) {
+      try { runtimeManager.credentialStore.delete(next.credentialId); } catch {}
+    }
+    state.accounts = [...state.accounts.filter((account) => account.id !== next.id), next];
+    saveState();
+    syncManager.forgetAccount(next.id);
+    return { ...(await publicState()), savedAccountId: next.id };
+  });
+
+  ipcMain.handle('account:delete', async (_event, accountId) => {
+    const account = requireAccount(accountId);
+    syncManager.forgetAccount(account.id);
+    try { runtimeManager.credentialStore.delete(account.credentialId); } catch {}
+    state.accounts = state.accounts.filter((entry) => entry.id !== account.id);
+    saveState();
+    return publicState();
+  });
+
+  ipcMain.handle('account:test', async (_event, accountId) => syncManager.testAccount(requireAccount(accountId).id));
+
+  ipcMain.handle('account:trust', async (_event, accountId, fingerprint) => {
+    const account = requireAccount(accountId);
+    if (!/^SHA256:[A-Za-z0-9+/]{43}$/.test(String(fingerprint))) throw new Error('That fingerprint is not valid.');
+    account.hostKeyFingerprint = String(fingerprint);
+    saveState();
+    syncManager.forgetAccount(account.id);
+    return syncManager.testAccount(account.id);
+  });
+
+  ipcMain.handle('account:discover', async (_event, accountId) => {
+    const account = requireAccount(accountId);
+    const discovery = await syncManager.discover(account.id);
+    refreshSites();
+    return linkProjects(account, discovery);
+  });
+
+  ipcMain.handle('account:choose-key', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, { title: 'Choose SSH private key', properties: ['openFile', 'showHiddenFiles'] });
+    return result.canceled ? null : result.filePaths[0] || null;
+  });
+
+  // --- Pull, push, refresh, restore
+  ipcMain.handle('remote:inspect', async (_event, accountId, remotePath) => syncManager.inspect(requireAccount(accountId).id, String(remotePath || '')));
+
+  ipcMain.handle('remote:pull', async (_event, request) => {
+    const account = requireAccount(request?.accountId);
+    const result = await syncManager.pull({
+      accountId: account.id,
+      remotePath: String(request?.path || ''),
+      name: String(request?.name || '').trim(),
+      includeUploads: request?.includeUploads !== false,
+      workspacePath: state.workspacePath,
+      onProgress: (event) => sendProgress('pull', event)
+    });
+    return { ...(await publicState()), selectedSiteId: result.site.id, warnings: result.warnings };
+  });
+
+  ipcMain.handle('site:refresh', async (_event, siteId, options) => {
+    const result = await syncManager.refresh(requireSite(siteId), {
+      includeFiles: options?.includeFiles !== false,
+      onProgress: (event) => sendProgress('refresh', event)
+    });
+    return { ...(await publicState()), warnings: result.warnings };
+  });
+
+  ipcMain.handle('site:push-preview', async (_event, siteId) => syncManager.pushPreview(requireSite(siteId)));
+
+  ipcMain.handle('site:push', async (_event, siteId, options) => {
+    const scopes = options?.scopes || {};
+    const result = await syncManager.push(requireSite(siteId), {
+      scopes: { database: Boolean(scopes.database), themes: Boolean(scopes.themes), plugins: Boolean(scopes.plugins), uploads: Boolean(scopes.uploads), core: Boolean(scopes.core) },
+      confirmation: String(options?.confirmation || ''),
+      acknowledgeDrift: options?.acknowledgeDrift === true,
+      onProgress: (event) => sendProgress('push', event)
+    });
+    return { ...(await publicState()), backup: result.backup, warnings: result.warnings };
+  });
+
+  ipcMain.handle('site:restore', async (_event, siteId, backupId, confirmation) => {
+    await syncManager.restore(requireSite(siteId), String(backupId || ''), {
+      confirmation: String(confirmation || ''),
+      onProgress: (event) => sendProgress('restore', event)
+    });
+    return publicState();
+  });
+
+  // --- Git add-on
+  ipcMain.handle('site:git-enable', async (_event, siteId) => {
+    await siteManager.enableGit(requireSite(siteId));
+    return publicState();
+  });
+
+  ipcMain.handle('site:git-status', async (_event, siteId) => runtimeManager.git.status(requireSite(siteId).folderPath));
+
+  ipcMain.handle('site:git-connect', async (_event, siteId, rawUrl) => {
+    await runtimeManager.git.connectRemote(requireSite(siteId).folderPath, rawUrl);
+    return publicState();
+  });
+
+  ipcMain.handle('site:git-commit', async (_event, siteId, rawMessage) => runtimeManager.git.commit(requireSite(siteId).folderPath, rawMessage));
+  ipcMain.handle('site:git-push', async (_event, siteId) => runtimeManager.git.push(requireSite(siteId).folderPath));
+  ipcMain.handle('site:git-pull', async (_event, siteId) => runtimeManager.git.pull(requireSite(siteId).folderPath));
 }
 
 app.whenReady().then(() => {
@@ -188,14 +321,16 @@ app.whenReady().then(() => {
     isPackaged: app.isPackaged,
     safeStorage
   });
-  siteManager = new SiteManager({
+  siteManager = new SiteManager({ runtime: runtimeManager });
+  syncManager = new SyncManager({
     runtime: runtimeManager,
-    gitInit: (folderPath) => runtimeManager.git.init(folderPath)
+    siteManager,
+    getAccounts: () => state.accounts,
+    logger: { info: (...args) => runtimeManager.logger?.info(...args), warn: (...args) => runtimeManager.logger?.warn(...args) }
   });
-  runtimeManager.initialize().catch((error) => {
-    state.runtimeError = error.message;
-    saveState();
-  });
+  runtimeManager.initialize()
+    .then(() => retireLegacyConnections())
+    .catch((error) => runtimeManager.logger?.error?.('runtime-initialize-failed', { message: error.message }));
   registerHandlers();
   createWindow();
   app.on('activate', () => {
@@ -211,6 +346,7 @@ app.on('before-quit', (event) => {
   if (isQuitting || !runtimeManager) return;
   event.preventDefault();
   isQuitting = true;
+  syncManager?.close();
   runtimeManager.stopAll()
     .catch((error) => console.error('Runtime shutdown failed:', error))
     .finally(() => app.quit());
