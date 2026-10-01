@@ -85,6 +85,26 @@ Any other process holding the port is reported, never stopped.
 | Ctrl+R, Ctrl+= / Ctrl+- / Ctrl+0, F11 | Reload, zoom, full screen |
 | F1 | Documentation |
 
+## Themes
+
+Pick a theme in **Settings** or from **View ▸ Theme**. The choice is remembered.
+
+| Modern Dark (default) | Terminal | Kinetic |
+| --- | --- | --- |
+| ![Modern Dark](docs/screenshots/theme-modern-dark.jpg) | ![Terminal](docs/screenshots/theme-terminal.jpg) | ![Kinetic](docs/screenshots/theme-kinetic.jpg) |
+
+| Claymorphism | Enterprise |
+| --- | --- |
+| ![Claymorphism](docs/screenshots/theme-claymorphism.jpg) | ![Enterprise](docs/screenshots/theme-enterprise.jpg) |
+
+- **Modern Dark:** near-black with soft indigo light, ambient glows, and a spotlight that follows the pointer.
+- **Terminal:** a phosphor monitor: monospace, green on black, bracketed commands, scanlines, and a blinking cursor.
+- **Kinetic:** oversized uppercase type, acid yellow selection floods, and a status bar that scrolls like a marquee.
+- **Claymorphism:** a light theme of soft clay shapes on pale lavender. Buttons squish when pressed.
+- **Enterprise:** a light SaaS look with white surfaces, slate text, indigo-to-violet gradients, and brand-tinted shadows.
+
+All five themes are based on the [designprompts.dev](https://www.designprompts.dev) design styles of the same names. Every theme uses the same screens and changes only colours, type, shapes, shadows and motion. The theme fonts are bundled, so Brain Press makes no font requests. Animations stop when Windows' **Animation effects** setting is off.
+
 ## Git (optional add-on)
 
 Git is not needed for anything above. To version a site's files, open the site, expand **Git**, and choose **Enable Git for this site**. Brain Press uses its bundled MinGit, adds a `.gitignore` that excludes `wp-config.php` and uploads, and supports commit, push, and pull to a remote you choose. Remote authentication uses Git Credential Manager or SSH keys.
@@ -144,7 +164,7 @@ npm run smoke:win             # launches the packaged app to check it starts
 - `npm run test:network` also runs the test that downloads WordPress from WordPress.org.
 - Test files run one at a time, because several of them start their own MariaDB.
 - `npm start` goes through `scripts/start.js`, which clears `ELECTRON_RUN_AS_NODE`. VS Code terminals set that variable, and it would otherwise start Electron as plain Node.
-- The UI fonts (DM Sans and Space Grotesk, SIL OFL 1.1) are bundled in `assets/fonts`, so the app makes no font requests to the internet.
+- The UI fonts (Inter, JetBrains Mono, Space Grotesk, DM Sans, Nunito, and Plus Jakarta Sans; all SIL OFL 1.1) are bundled in `assets/fonts`, so the app makes no font requests to the internet.
 
 ## Licensing
 

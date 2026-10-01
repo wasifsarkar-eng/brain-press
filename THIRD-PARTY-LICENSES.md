@@ -17,6 +17,10 @@ Brain Press bundles the following third-party Windows x64 runtimes. Keep their o
 | Electron | 44.5.1 (lockfile-resolved) | MIT; Electron/Chromium include additional notices | Electron's packaged `LICENSE.electron.txt` and `LICENSES.chromium.html` | [Electron v44.5.1 source](https://github.com/electron/electron/tree/v44.5.1) |
 | DM Sans (variable, Latin subset via Fontsource 5.3.0) | 5.3.0 | SIL Open Font License 1.1 | `assets/fonts/DM-Sans-OFL.txt` | [DM Sans source](https://github.com/googlefonts/dm-fonts) |
 | Space Grotesk (variable, Latin subset via Fontsource 5.3.0) | 5.3.0 | SIL Open Font License 1.1 | `assets/fonts/Space-Grotesk-OFL.txt` | [Space Grotesk source](https://github.com/floriankarsten/space-grotesk) |
+| Inter (variable, Latin subset via Fontsource 5.3.0) | 5.3.0 | SIL Open Font License 1.1 | `assets/fonts/Inter-OFL.txt` | [Inter source](https://github.com/rsms/inter) |
+| JetBrains Mono (variable, Latin subset via Fontsource 5.3.0) | 5.3.0 | SIL Open Font License 1.1 | `assets/fonts/JetBrains-Mono-OFL.txt` | [JetBrains Mono source](https://github.com/JetBrains/JetBrainsMono) |
+| Nunito (variable, Latin subset via Fontsource 5.3.0) | 5.3.0 | SIL Open Font License 1.1 | `assets/fonts/Nunito-OFL.txt` | [Nunito source](https://github.com/googlefonts/nunito) |
+| Plus Jakarta Sans (variable, Latin subset via Fontsource 5.3.0) | 5.3.0 | SIL Open Font License 1.1 | `assets/fonts/Plus-Jakarta-Sans-OFL.txt` | [Plus Jakarta Sans source](https://github.com/tokotype/PlusJakartaSans) |
 
 ## Verified Windows package inputs
 

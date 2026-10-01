@@ -60,7 +60,10 @@
       },
       {
         "from": "docs",
-        "to": "docs"
+        "to": "docs",
+        "filter": [
+          "**/*.md"
+        ]
       }
     ],
     "win": {

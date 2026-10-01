@@ -75,3 +75,24 @@ test('the window reopens where it was, unless that place is off every screen', (
   assert.deepEqual(restoreBounds({ x: 'left', width: NaN }, screens).bounds, { width: 1440, height: 900 });
   assert.deepEqual(restoreBounds(undefined, []).bounds, { width: 1440, height: 900 });
 });
+
+test('every theme has a token block and a preview in the stylesheets', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const css = ['styles.css', 'themes.css'].map((file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')).join('\n');
+  assert.equal(THEMES.length, 5);
+  assert.deepEqual(THEMES.map((theme) => theme.id), ['modern-dark', 'terminal', 'kinetic', 'claymorphism', 'enterprise']);
+  for (const theme of THEMES.filter((entry) => entry.id !== DEFAULT_THEME)) {
+    const start = css.indexOf(`[data-theme="${theme.id}"] {`);
+    assert.ok(start >= 0, `${theme.id} has a token block`);
+    const block = css.slice(start, css.indexOf('}', start));
+    for (const token of ['--bg', '--fg', '--accent', '--font-ui', '--radius', '--shadow-panel']) {
+      assert.ok(block.includes(`\n  ${token}:`), `${theme.id} sets ${token}`);
+    }
+    assert.ok(block.includes(`color-scheme: ${theme.mode};`), `${theme.id} is a ${theme.mode} theme`);
+  }
+  for (const theme of THEMES) assert.ok(css.includes(`.preview-${theme.id} {`), `${theme.id} has a preview`);
+  // Fonts come from the app, never from the network.
+  assert.doesNotMatch(css, /url\(['"]?https?:/);
+  for (const [, file] of css.matchAll(/url\('(assets\/fonts\/[^']+)'\)/g)) assert.ok(fs.existsSync(path.join(__dirname, '..', file)), file);
+});

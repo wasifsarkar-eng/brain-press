@@ -273,7 +273,7 @@ function render() {
   $('#status-runtime').classList.toggle('is-ok', Boolean(runtime?.php?.valid));
   $('#status-workspace').textContent = state.workspacePath || '';
   $('#status-workspace').title = state.workspacePath ? `Workspace: ${state.workspacePath}` : '';
-  const ticker = `${sites.length} SITES ✦ ${running} RUNNING ✦ ${accounts.length} CPANEL ACCOUNTS ✦ MARIADB ${databaseStatus.running ? 'Online' : 'IDLE'} ✦ BRAIN PRESS ${appInfo.version || ''} ✦ `;
+  const ticker = `${sites.length} SITES ✦ ${running} RUNNING ✦ ${accounts.length} CPANEL ACCOUNTS ✦ MARIADB ${databaseStatus.running ? 'ONLINE' : 'IDLE'} ✦ BRAIN PRESS ${appInfo.version || ''} ✦ `;
   $('#ticker-a').textContent = ticker;
   $('#ticker-b').textContent = ticker;
 
@@ -765,7 +765,7 @@ async function openPushDialog(site) {
           <fieldset class="scope-list"><legend>What to push</legend>
             ${Object.entries(PUSH_SCOPE_LABELS).map(([scope, [label, hint]]) => `<label class="checkbox-row"><input name="scope-${scope}" type="checkbox"${scopeDefaults[scope] ? ' checked' : ''} /><span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(hint)}</small></span></label>`).join('')}
           </fieldset>
-          <div class="field-grid"><label class="field wide"><span>Type ${escapeHtml(preview.confirmationText)} to confirm</span><input name="confirmation" autocomplete="off" required /></label></div>
+          <div class="field-grid"><label class="field wide"><span>Type <code class="confirm-term">${escapeHtml(preview.confirmationText)}</code> to confirm</span><input name="confirmation" autocomplete="off" required /></label></div>
           <p class="dialog-text small">Files you deleted locally are not deleted on the server. wp-config.php and .htaccess on the server are never changed.</p>`);
         submit.disabled = Boolean(preview.prefixMismatch);
         $('#action-body input[name="confirmation"]')?.focus();
@@ -827,7 +827,7 @@ async function openRestoreDialog(site, backupId) {
     danger: true,
     submitLabel: 'Restore on the server',
     body: `<p class="dialog-text">The database and files saved before that change are put back on the server. The current server state is backed up first, so this can be undone too.</p>
-      <div class="field-grid"><label class="field wide"><span>Type ${escapeHtml(confirmation)} to confirm</span><input name="confirmation" autocomplete="off" required /></label></div>`,
+      <div class="field-grid"><label class="field wide"><span>Type <code class="confirm-term">${escapeHtml(confirmation)}</code> to confirm</span><input name="confirmation" autocomplete="off" required /></label></div>`,
     onSubmit: (form) => {
       if (String(new FormData(form).get('confirmation') || '').trim() !== confirmation) throw new Error(`Type ${confirmation} exactly to confirm.`);
       return true;
@@ -850,7 +850,7 @@ async function openDeleteDialog(site) {
     danger: true,
     submitLabel: 'Delete local site',
     body: `<p class="dialog-text">The site folder goes to the Recycle Bin and its local database is deleted. ${site.remote ? 'The live site on cPanel is not touched.' : ''}</p>
-      <div class="field-grid"><label class="field wide"><span>Type ${escapeHtml(site.slug)} to confirm</span><input name="confirmation" autocomplete="off" required /></label></div>`,
+      <div class="field-grid"><label class="field wide"><span>Type <code class="confirm-term">${escapeHtml(site.slug)}</code> to confirm</span><input name="confirmation" autocomplete="off" required /></label></div>`,
     onSubmit: async (form) => bridge.deleteSite(site.id, String(new FormData(form).get('confirmation') || '').trim())
   });
   if (!confirmed) return;

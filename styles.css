@@ -306,6 +306,7 @@ img, svg { display: block; }
 .view-header h1 { font-size: 22px; line-height: 1.2; }
 .view-header p { margin-top: 3px; color: var(--fg-muted); }
 .header-actions, .panel-actions, .icon-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.icon-actions { flex-wrap: nowrap; flex: none; }
 
 .split { display: grid; flex: 1; gap: 14px; min-height: 0; }
 .split-accounts { grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); }
@@ -468,7 +469,8 @@ img, svg { display: block; }
 
 /* ---------- Site detail */
 .detail-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.detail-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.detail-title { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; }
+.detail-title > div { min-width: 0; }
 .detail-title .tile { width: 40px; height: 40px; }
 .detail-title .tile .icon { width: 20px; height: 20px; }
 .detail-title h2 { font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -480,7 +482,7 @@ img, svg { display: block; }
 .stat strong { font-family: var(--font-display); font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .detail-section { margin-top: 16px; padding-top: 14px; border-top: var(--border-width) solid var(--border); }
 .section-title, .addon summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-.section-title strong, .addon summary strong { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.section-title strong, .addon summary strong { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; white-space: nowrap; }
 .section-title .icon, .addon summary .icon { color: var(--accent-text); }
 .addon summary { list-style: none; margin-bottom: 0; cursor: pointer; }
 .addon summary::-webkit-details-marker { display: none; }
@@ -699,3 +701,6 @@ select { appearance: auto; }
   .search-box { width: 200px; }
   .split-sites { grid-template-columns: minmax(0, 1fr) minmax(320px, 360px); }
 }
+
+/* Text the user must type exactly keeps its case, whatever the label style. */
+.confirm-term { padding: 1px 6px; border-radius: var(--radius-sm); background: var(--surface-hover); color: var(--fg); font: 600 11.5px var(--font-mono); letter-spacing: 0; text-transform: none; user-select: text; }

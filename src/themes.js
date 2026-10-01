@@ -9,6 +9,38 @@ const THEMES = Object.freeze([
     mode: 'dark',
     background: '#050506',
     titleBar: { color: '#050506', symbolColor: '#8A8F98' }
+  },
+  {
+    id: 'terminal',
+    label: 'Terminal',
+    description: 'Phosphor green on black. Monospace, no curves.',
+    mode: 'dark',
+    background: '#0a0a0a',
+    titleBar: { color: '#0a0a0a', symbolColor: '#33ff00' }
+  },
+  {
+    id: 'kinetic',
+    label: 'Kinetic',
+    description: 'Bold uppercase type, acid yellow, motion.',
+    mode: 'dark',
+    background: '#09090b',
+    titleBar: { color: '#09090b', symbolColor: '#fafafa' }
+  },
+  {
+    id: 'claymorphism',
+    label: 'Claymorphism',
+    description: 'Soft clay shapes on pale lavender.',
+    mode: 'light',
+    background: '#f4f1fa',
+    titleBar: { color: '#f8f6fc', symbolColor: '#332f3a' }
+  },
+  {
+    id: 'enterprise',
+    label: 'Enterprise',
+    description: 'Clean SaaS: white, slate, indigo gradients.',
+    mode: 'light',
+    background: '#f8fafc',
+    titleBar: { color: '#ffffff', symbolColor: '#0f172a' }
   }
 ]);
 
