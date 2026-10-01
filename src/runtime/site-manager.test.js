@@ -84,12 +84,12 @@ test('a site saved by PressDock is renamed to brainpress.json when it is first r
   assert.equal(fs.existsSync(path.join(folder, 'pressdock.json')), false);
 });
 
-test('a PressDock .gitignore learns the new router file name once', (context) => {
+test('an older .gitignore learns the local-only files once', (context) => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'brainpress-ignore-'));
   context.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   const ignore = path.join(folder, '.gitignore');
   fs.writeFileSync(ignore, 'wp-config.php\n.pressdock-router.php');
   assert.equal(updateGitIgnore(ignore), true);
   assert.equal(updateGitIgnore(ignore), false);
-  assert.equal(fs.readFileSync(ignore, 'utf8'), 'wp-config.php\n.pressdock-router.php\n.brainpress-router.php\n');
+  assert.equal(fs.readFileSync(ignore, 'utf8'), 'wp-config.php\n.pressdock-router.php\n.brainpress-router.php\nwp-content/mu-plugins/brainpress-login.php\nwp-content/mu-plugins/.brainpress-login.json\n');
 });

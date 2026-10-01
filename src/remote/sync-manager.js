@@ -13,6 +13,7 @@ const { adaptWpConfigForLocal, parseWpConfig } = require('./wp-config');
 const scripts = require('./remote-scripts');
 const { normalizeRemotePath, remoteProjectKey } = require('./shell');
 const { localSiteUrl } = require('../runtime/site-manager');
+const { isLocalOnlyFile, readWordPressVersion } = require('../runtime/site-tools');
 
 // Files that describe one environment and must never travel between them.
 const NEVER_SYNC_ROOT = new Set([
@@ -209,6 +210,14 @@ class SyncManager {
     if (!stats.siteUrl) throw new Error(`The ${config.tablePrefix}options table has no siteurl. Check the table prefix in wp-config.php.`);
     const sizes = Object.fromEntries(tabbedRows((await session.runScript(scripts.sizeScript(sitePath))).stdout)
       .map(([label, value]) => [label, Number(value) || 0]));
+    const phpRows = Object.fromEntries(tabbedRows((await session.runScript(scripts.phpVersionScript(sitePath))).stdout));
+    const cliMinor = (phpRows.CLI || '').match(/^(\d+\.\d+)/)?.[1] || null;
+    const php = {
+      web: scripts.phpMinorFromHandler(phpRows.HANDLER),
+      cli: phpRows.CLI || null,
+      handler: phpRows.HANDLER || null
+    };
+    php.minor = php.web || cliMinor;
     const warnings = [];
     if (stats.home && comparableUrl(stats.home) !== comparableUrl(stats.siteUrl)) {
       throw new Error(`This site's WordPress Address (${stats.siteUrl}) and Site Address (${stats.home}) differ. Brain Press supports sites where they match.`);
@@ -220,7 +229,16 @@ class SyncManager {
     if (children.length) {
       warnings.push(`${children.length} other WordPress site(s) live inside this folder and will be left out: ${children.map((child) => child.split('/').pop()).join(', ')}.`);
     }
-    return { sitePath, configText, config, stats, sizes, warnings, children, siteUrl: stats.home || stats.siteUrl };
+    return { sitePath, configText, config, stats, sizes, warnings, children, php, siteUrl: stats.home || stats.siteUrl };
+  }
+
+  // The bundled PHP a pulled copy should use: the server's version when it is
+  // bundled, otherwise the default (with a note for the pull dialog).
+  localPhpFor(inspection) {
+    const wanted = inspection.php?.minor;
+    const bundled = wanted && this.runtime.resolvePhpRuntime?.(wanted);
+    const fallback = this.runtime.defaultPhpRuntime?.();
+    return { minor: bundled?.minor || fallback?.minor || null, matches: Boolean(bundled) };
   }
 
   publicInspection(account, inspection) {
@@ -236,6 +254,7 @@ class SyncManager {
       databaseBytes: inspection.stats.tables?.bytes ?? null,
       totalKb: inspection.sizes.TOTAL ?? null,
       uploadsKb: inspection.sizes.UPLOADS ?? null,
+      php: { web: inspection.php.web, cli: inspection.php.cli, handler: inspection.php.handler, local: this.localPhpFor(inspection) },
       warnings: inspection.warnings
     };
   }
@@ -376,7 +395,10 @@ class SyncManager {
         const site = this.siteManager.finalize(reservation, {
           wordpressVersion: version,
           tablePrefix: inspection.config.tablePrefix,
+          phpVersion: this.localPhpFor(inspection).minor,
           remote: {
+            wordpressVersion: version,
+            phpVersion: inspection.php.minor,
             accountId: account.id,
             host: account.host,
             username: account.username,
@@ -433,6 +455,11 @@ class SyncManager {
       const at = new Date().toISOString();
       const updated = this.siteManager.updateConfig(site, (config) => {
         config.remote.baseline = baselineFrom(inspection.stats);
+        config.remote.phpVersion = inspection.php.minor;
+        if (includeFiles) {
+          const refreshedVersion = readWordPressVersion(site.folderPath);
+          if (refreshedVersion) config.wordpressVersion = config.remote.wordpressVersion = refreshedVersion;
+        }
         config.remote.pulledAt = at;
         config.remote.history = [{ id: stamp(), type: 'refresh', at, message: includeFiles ? 'Refreshed files and database from the server' : 'Refreshed the database from the server', localBackup: path.basename(localBackup) }, ...(config.remote.history || [])].slice(0, HISTORY_LIMIT);
       });
@@ -487,6 +514,8 @@ class SyncManager {
       filter: (entryPath) => {
         const segments = entryPath.replace(/^(\.\/)+/, '').split('/');
         if (segments.some((segment) => NEVER_PUSH_ANYWHERE.has(segment))) return false;
+        // Brain Press's one-time login plugin and token stay on this computer.
+        if (isLocalOnlyFile(entryPath)) return false;
         if (segments[0] === 'wp-content' && ['cache', 'upgrade'].includes(segments[1])) return false;
         return !/\.log$/i.test(segments[segments.length - 1]);
       }
@@ -600,6 +629,7 @@ class SyncManager {
         const updated = this.siteManager.updateConfig(site, (config) => {
           config.remote.baseline = baselineFrom(after);
           config.remote.lastPushedAt = at;
+          if (selected.core) config.remote.wordpressVersion = config.wordpressVersion;
           config.remote.history = [{
             id: operation,
             type: 'push',

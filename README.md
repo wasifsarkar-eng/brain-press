@@ -9,7 +9,7 @@ public_html/project2   ◀──push──    edit themes, plugins, content
 public_html/project…                URLs rewritten for localhost, then back to the live URL
 ```
 
-Everything a site needs locally is bundled: PHP 8.4, MariaDB 11.8, WordPress core, and WP-CLI. Nothing else has to be installed.
+Everything a site needs locally is bundled: PHP 8.1, 8.2, 8.3 and 8.4, MariaDB 11.8, WordPress core, and WP-CLI. Nothing else has to be installed.
 
 ## What you need on the hosting side
 
@@ -51,6 +51,27 @@ Add as many accounts as you have. Each keeps its own credentials, trusted host k
 - **New blank site** creates a fresh WordPress install, for work that does not start from a live site.
 - **Export / Import** a site's local database as `.sql` or `.sql.gz`. An import backs up the current database first.
 - **Delete** moves the site folder to the Recycle Bin and removes its local database, database user, and saved secrets.
+
+### Per-site tools
+
+Each site's panel has these tools; most are also in the **Sites** menu and the right-click menu.
+
+- **WP Admin (Ctrl+Shift+L):** opens the site's dashboard in your browser, already logged in. If the site is stopped, it starts first; with several administrators, Brain Press asks which one.
+  - It uses a single-use link that expires after one minute. No password is stored or shown.
+  - The link is handled by a small must-use plugin, `wp-content/mu-plugins/brainpress-login.php`. It works only for requests from this computer and is never pushed to cPanel or committed to Git.
+- **PHP version:** click the PHP card to choose PHP 8.1, 8.2, 8.3 or 8.4. A running site restarts on the new version.
+  - When you pull a site, Brain Press reads the server's PHP from the cPanel handler in `.htaccess` (`ea-php81`, `alt-php83`) and uses the same version locally when it is bundled.
+  - Each site has its own `php.ini` (**Edit php.ini** in the same dialog). Lines you add below the marker are kept when Brain Press updates the file.
+- **WordPress version:** click the WordPress card to choose a release; the list is the newest of each branch, from WordPress.org. Brain Press then:
+  - backs up the local database
+  - installs that core with WP-CLI
+  - checks it against WordPress.org's checksums
+  - updates the database.
+
+  It changes only the local copy. If the live site runs a different version, the site panel and the push dialog say so: pushing with **WordPress core and other files** ticked would change the live version too.
+- **Plugins:** lists installed plugins with an on/off switch for each, plus **Deactivate all**.
+  - The switches run through WP-CLI with every other plugin skipped, so they work even when a plugin crashes the site.
+  - The changes are local; they reach the live site only with a database push.
 
 Each site keeps its own port, and ports of stopped sites are never given to new sites. If Brain Press crashes, its PHP and MariaDB servers can keep running. On the next start Brain Press reclaims them, but only when it can prove they are its own:
 
@@ -118,6 +139,7 @@ Your workspace folder (any folder; it can be in OneDrive or Google Drive)
 %APPDATA%\Brain Press\BrainPress\  (per-user app data)
   data/mariadb/        local databases; keep out of cloud-synced folders
   data/config/         encrypted credentials, php.ini, runtime settings
+  data/config/sites/   each site's own php.ini
   data/logs/           runtime and per-site PHP logs
   backups/<site id>/   database backups taken at pulls, refreshes, imports, and pushes
 ```
@@ -144,7 +166,8 @@ Passwords and key passphrases are encrypted with Windows credential protection (
   - Deleted files are not removed on the server.
 - **URLs:** the `www.` and non-`www.` forms of the live host are both rewritten when pulling. Other hostnames that also point at the site are not.
 - **Local server:** PHP's built-in web server is a development server. Local sites run on `http://localhost:<port>`, without SSL or custom domains.
-- **New sites:** new blank sites use the bundled WordPress version and finish setup in the browser.
+- **New sites:** new blank sites use the bundled WordPress version and finish setup in the browser. Changing a site's WordPress version, and listing versions, needs an internet connection to WordPress.org.
+- **PHP:** only the bundled PHP versions can be used (8.1, 8.2, 8.3, 8.4). A site whose server runs another version (for example 7.4 or 8.5) uses PHP 8.4 locally.
 - **Platform:** Windows x64 only.
 - **Testing:** pull, push, restore, and refresh are tested end to end against a simulated cPanel account (Git Bash behind an SSH server, with a separate MariaDB as the host database). Try a staging copy on your real host before relying on it for production sites. A clean-machine installer test is also still to do.
 

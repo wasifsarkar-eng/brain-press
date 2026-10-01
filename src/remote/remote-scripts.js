@@ -125,6 +125,33 @@ function sizeScript(sitePath) {
   ].join('\n');
 }
 
+// cPanel picks a site's PHP with a handler line that MultiPHP writes into
+// .htaccess (ea-php81, or alt-php81 on CloudLinux), in the site folder or a
+// parent. The command-line PHP is reported too; it can differ from the web one.
+function phpVersionScript(sitePath) {
+  return [
+    'set -u',
+    `cd "$HOME" || ${fail('The home directory is not accessible.', 90)}`,
+    `pd_dir=${q(sitePath)}`,
+    'pd_handler=',
+    'while [ -n "$pd_dir" ]; do',
+    '  if [ -f "$pd_dir/.htaccess" ]; then',
+    "    pd_handler=$(grep -v '^[[:space:]]*#' \"$pd_dir/.htaccess\" 2>/dev/null | grep -o -E '(ea|alt)-php[0-9]{2,3}' | head -n 1)",
+    '    [ -n "$pd_handler" ] && break',
+    '  fi',
+    '  case "$pd_dir" in */*) pd_dir=${pd_dir%/*} ;; *) pd_dir= ;; esac',
+    'done',
+    "printf 'HANDLER\\t%s\\n' \"$pd_handler\"",
+    "printf 'CLI\\t%s\\n' \"$(php -r 'echo PHP_VERSION;' 2>/dev/null)\""
+  ].join('\n');
+}
+
+// "ea-php81" -> "8.1", "ea-php74" -> "7.4", "alt-php83" -> "8.3".
+function phpMinorFromHandler(handler) {
+  const digits = String(handler || '').match(/php(\d)(\d+)$/);
+  return digits ? `${digits[1]}.${digits[2]}` : null;
+}
+
 function statsSql(prefix) {
   const table = (name) => `\`${prefix}${name}\``;
   const like = likePrefix(prefix);
@@ -255,6 +282,8 @@ module.exports = {
   archiveScript,
   databaseInfoScript,
   discoverScript,
+  phpMinorFromHandler,
+  phpVersionScript,
   dumpScript,
   readConfigScript,
   readManifestScript,

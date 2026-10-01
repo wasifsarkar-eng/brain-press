@@ -4,6 +4,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { allocatePort, isPortAvailable } = require('./ports');
+const { LOGIN_PLUGIN, LOGIN_TOKEN } = require('./site-tools');
 
 const execFileAsync = promisify(execFile);
 const SITE_CONFIG_FILE = 'brainpress.json';
@@ -90,9 +91,12 @@ function makeSiteConfig({ id, name, slug, wordpressVersion, database, port, crea
   };
 }
 
+// Files Brain Press writes into a site that only make sense on this computer.
+const LOCAL_ONLY_IGNORES = [ROUTER_FILE, `wp-content/mu-plugins/${LOGIN_PLUGIN}`, `wp-content/mu-plugins/${LOGIN_TOKEN}`];
+
 const GIT_IGNORE = [
   'wp-config.php',
-  ROUTER_FILE,
+  ...LOCAL_ONLY_IGNORES,
   '*.log',
   'wp-content/cache/',
   'wp-content/upgrade/',
@@ -101,7 +105,7 @@ const GIT_IGNORE = [
   ''
 ].join('\n');
 
-// Sites that enabled Git under PressDock ignore only the old router file.
+// Sites that enabled Git earlier (or under PressDock) learn newer local-only files.
 function updateGitIgnore(ignorePath) {
   let current;
   try {
@@ -109,9 +113,11 @@ function updateGitIgnore(ignorePath) {
   } catch {
     return false;
   }
-  if (current.split(/\r?\n/).includes(ROUTER_FILE)) return false;
+  const lines = current.split(/\r?\n/);
+  const missing = LOCAL_ONLY_IGNORES.filter((entry) => !lines.includes(entry));
+  if (!missing.length) return false;
   const separator = current && !current.endsWith('\n') ? '\n' : '';
-  fs.writeFileSync(ignorePath, `${current}${separator}${ROUTER_FILE}\n`);
+  fs.writeFileSync(ignorePath, `${current}${separator}${missing.join('\n')}\n`);
   return true;
 }
 
@@ -198,7 +204,7 @@ class SiteManager {
     fs.rmSync(reservation.folderPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   }
 
-  finalize(reservation, { wordpressVersion, tablePrefix = 'wp_', remote = null }) {
+  finalize(reservation, { wordpressVersion, tablePrefix = 'wp_', remote = null, phpVersion = null }) {
     const site = makeSiteConfig({
       id: reservation.id,
       name: reservation.name,
@@ -209,6 +215,8 @@ class SiteManager {
       createdAt: new Date().toISOString()
     });
     site.database.tablePrefix = tablePrefix;
+    const bundled = phpVersion && this.runtime.resolvePhpRuntime?.(phpVersion);
+    site.phpVersion = bundled?.minor || this.runtime.defaultPhpRuntime?.()?.minor || site.phpVersion;
     if (remote) site.remote = remote;
     fs.writeFileSync(path.join(reservation.folderPath, SITE_CONFIG_FILE), `${JSON.stringify(site, null, 2)}\n`, { flag: 'wx' });
     this.pendingPorts.delete(reservation.port);
@@ -333,12 +341,16 @@ class SiteManager {
     fs.writeFileSync(routerPath, this.createRouter(token), { flag: 'w' });
     fs.rmSync(path.join(config.folderPath, LEGACY_ROUTER_FILE), { force: true });
     if (config.gitRepository) updateGitIgnore(path.join(config.folderPath, '.gitignore'));
+    const phpRuntime = this.phpRuntimeFor(config);
+    const phpIniPath = this.runtime.writeSitePhpIni(config.id, phpRuntime);
     try {
       const result = await this.runtime.php.startSite({
         siteId: config.id,
         documentRoot: config.folderPath,
         port: config.port,
-        routerPath
+        routerPath,
+        phpRoot: phpRuntime.root,
+        phpIniPath
       });
       this.running.set(config.id, { port: config.port, token, pid: result.pid });
       await this.waitForSite(config.port, token);
@@ -353,6 +365,34 @@ class SiteManager {
       });
       throw error;
     }
+  }
+
+  // The bundled PHP build for a site's chosen version. A version this build
+  // does not include (for example after copying a workspace from a newer
+  // Brain Press) falls back to the default instead of refusing to start.
+  phpRuntimeFor(config) {
+    const runtime = this.runtime.resolvePhpRuntime(config.phpVersion) || this.runtime.defaultPhpRuntime();
+    if (!runtime) throw new Error('No bundled PHP runtime was found. Reinstall or repair Brain Press.');
+    if (runtime.minor !== config.phpVersion) {
+      this.runtime.logger?.warn('site-php-version-unavailable', { siteId: config.id, requested: config.phpVersion, using: runtime.minor });
+    }
+    return runtime;
+  }
+
+  // Switches a site to another bundled PHP version, restarting it if it runs.
+  setPhpVersion(site, minor) {
+    return this.serialize(site.id, async () => {
+      await this.runtime.initialize();
+      const runtime = this.runtime.resolvePhpRuntime(minor);
+      if (!runtime) throw new Error(`PHP ${minor} is not bundled with this version of Brain Press.`);
+      const validation = await this.runtime.php.validatePhpRuntime({ phpRoot: runtime.root, phpIniPath: this.runtime.writeSitePhpIni(site.id, runtime) });
+      if (!validation.valid) throw new Error(validation.error);
+      const wasRunning = this.runtime.php.getSiteStatus(site.id).running;
+      if (wasRunning) await this.stopNow(site);
+      const updated = this.updateConfig(site, (stored) => { stored.phpVersion = runtime.minor; });
+      if (wasRunning) await this.startNow(updated);
+      return this.toPublicSite(this.readSite(site.folderPath));
+    });
   }
 
   createRouter(token) {

@@ -24,17 +24,21 @@ class PhpManager {
     this.starting = new Map();
   }
 
-  async validatePhpRuntime() {
-    if (!fs.existsSync(this.phpExecutable)) {
+  // Checks one PHP build (the default unless `phpRoot` and `phpIniPath` name
+  // another bundled version) for the extensions WordPress needs.
+  async validatePhpRuntime({ phpRoot, phpIniPath } = {}) {
+    const phpExecutable = phpRoot ? path.join(path.resolve(phpRoot), 'php.exe') : this.phpExecutable;
+    const iniPath = phpIniPath ? path.resolve(phpIniPath) : this.phpIniPath;
+    if (!fs.existsSync(phpExecutable)) {
       return { valid: false, version: null, extensions: {}, error: 'Brain Press PHP runtime is missing.' };
     }
 
     try {
       const [versionResult, moduleResult] = await Promise.all([
-        execFileAsync(this.phpExecutable, ['-c', this.phpIniPath, '-r', 'echo PHP_VERSION;'], {
+        execFileAsync(phpExecutable, ['-c', iniPath, '-r', 'echo PHP_VERSION;'], {
           windowsHide: true, timeout: 10000, env: { ...process.env, ...this.environment }
         }),
-        execFileAsync(this.phpExecutable, ['-c', this.phpIniPath, '-m'], {
+        execFileAsync(phpExecutable, ['-c', iniPath, '-m'], {
           windowsHide: true, timeout: 10000, env: { ...process.env, ...this.environment }
         })
       ]);
@@ -42,14 +46,14 @@ class PhpManager {
       const modules = new Set(moduleResult.stdout.split(/\r?\n/).map((name) => name.trim().toLowerCase()));
       const extensions = Object.fromEntries(REQUIRED_EXTENSIONS.map((name) => [name, modules.has(name)]));
       const missing = Object.entries(extensions).filter(([, loaded]) => !loaded).map(([name]) => name);
-      const supportedVersion = /^8\.(?:3|4|5|6)\./.test(version);
+      const supportedVersion = /^8\.[1-9]\./.test(version);
 
       return {
         valid: supportedVersion && missing.length === 0,
         version,
         extensions,
         error: !supportedVersion
-          ? `Brain Press requires PHP 8.3 or newer; found ${version || 'an unknown version'}.`
+          ? `Brain Press requires PHP 8.1 or newer; found ${version || 'an unknown version'}.`
           : missing.length
             ? `Brain Press PHP is missing required extensions: ${missing.join(', ')}.`
             : null
@@ -76,7 +80,7 @@ class PhpManager {
     return pending;
   }
 
-  async launchSite({ siteId, documentRoot, port, routerPath }) {
+  async launchSite({ siteId, documentRoot, port, routerPath, phpRoot, phpIniPath }) {
     if (this.servers.has(siteId) && this.servers.get(siteId).exitCode === null) {
       return { pid: this.servers.get(siteId).pid, port, alreadyRunning: true };
     }
@@ -87,11 +91,12 @@ class PhpManager {
     if (!Number.isInteger(port) || port < 1024 || port > 65535) {
       throw new RangeError('The site port is invalid.');
     }
-    const runtime = await this.validatePhpRuntime();
+    const runtime = await this.validatePhpRuntime({ phpRoot, phpIniPath });
     if (!runtime.valid) throw new Error(runtime.error);
     if (!await isPortAvailable(port)) throw new Error(`Port ${port} is already in use.`);
 
-    const args = ['-c', this.phpIniPath, '-S', `127.0.0.1:${port}`, '-t', siteRoot];
+    const executable = phpRoot ? path.join(path.resolve(phpRoot), 'php.exe') : this.phpExecutable;
+    const args = ['-c', phpIniPath ? path.resolve(phpIniPath) : this.phpIniPath, '-S', `127.0.0.1:${port}`, '-t', siteRoot];
     if (routerPath) {
       const resolvedRouter = path.resolve(routerPath);
       if (!fs.existsSync(resolvedRouter)) throw new Error('The WordPress request router is missing.');
@@ -99,7 +104,7 @@ class PhpManager {
     }
     const logPath = path.join(this.logsPath, `site-${siteId}.log`);
     const child = this.processFactory({
-      executable: this.phpExecutable,
+      executable,
       args,
       cwd: siteRoot,
       logPath,
@@ -112,8 +117,8 @@ class PhpManager {
       }
     });
     this.servers.set(siteId, child);
-    this.logger?.info('site-server-started', { siteId, port, pid: child.pid });
-    return { pid: child.pid, port, alreadyRunning: false };
+    this.logger?.info('site-server-started', { siteId, port, pid: child.pid, php: runtime.version });
+    return { pid: child.pid, port, alreadyRunning: false, phpVersion: runtime.version };
   }
 
   async stopSite(siteId) {

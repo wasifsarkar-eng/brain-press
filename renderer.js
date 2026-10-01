@@ -313,6 +313,7 @@ function renderToolbar() {
   toggle.title = site?.running ? 'Stop site (Shift+F5)' : 'Start site (F5)';
   toggle.disabled = !site || siteBusy;
   $('[data-tool="open"]', tools).disabled = !site?.running;
+  $('[data-tool="admin"]', tools).disabled = !site || siteBusy;
   $('[data-tool="push"]', tools).disabled = !site?.remote || !accountForSite(site);
   $('#toolbar-site').textContent = site ? site.name : 'No site selected';
   renderDatabasePill();
@@ -450,6 +451,69 @@ function renderRemoteSection(site) {
   </section>`;
 }
 
+// Differences between this copy and its live server worth knowing before a push.
+function versionNotes(site) {
+  const notes = [];
+  const live = site.remote;
+  if (live?.wordpressVersion && site.wordpressVersion && live.wordpressVersion !== site.wordpressVersion) {
+    notes.push(`The live site runs WordPress ${live.wordpressVersion}. Pushing with “WordPress core” ticked changes it to ${site.wordpressVersion}.`);
+  }
+  if (live?.phpVersion && site.phpVersion && live.phpVersion !== site.phpVersion) {
+    notes.push(`The live server uses PHP ${live.phpVersion}; this copy runs PHP ${site.phpVersion}.`);
+  }
+  return notes.map((note) => `<p class="inline-warning">${escapeHtml(note)}</p>`).join('');
+}
+
+let pluginState = { siteId: null, status: 'idle', plugins: [], error: '' };
+
+function renderPluginsSection(site) {
+  const open = pluginState.siteId === site.id && pluginState.open;
+  return `<details class="detail-section addon" id="plugins-details"${open ? ' open' : ''}><summary><strong>${icon('plug')}Plugins</strong><span class="badge" id="plugins-badge">${pluginState.siteId === site.id && pluginState.status === 'ready' ? `${pluginState.plugins.filter((plugin) => plugin.status.startsWith('active')).length} active` : 'Local'}</span></summary>
+    <p class="detail-note">Switch plugins on and off in this local copy. This works even when a plugin breaks the site. The live site changes only when you push the database.</p>
+    <div id="plugins-body">${renderPluginList(site)}</div>
+  </details>`;
+}
+
+function renderPluginList(site) {
+  if (pluginState.siteId !== site.id || pluginState.status === 'idle' || pluginState.status === 'loading') {
+    return '<div class="panel-status"><span class="spinner" aria-hidden="true"></span>Reading plugins with WP-CLI…</div>';
+  }
+  if (pluginState.status === 'error') {
+    return `<p class="inline-warning">${escapeHtml(pluginState.error)}</p><button class="button button-quiet button-small" data-action="plugins-reload" type="button">${icon('refresh')}Try again</button>`;
+  }
+  const rows = pluginState.plugins.map((plugin) => `
+    <div class="plugin-row${plugin.status.startsWith('active') ? ' is-active' : ''}">
+      <span class="row-text"><strong title="${escapeHtml(plugin.title)}">${escapeHtml(plugin.title)}</strong><small>${escapeHtml(plugin.name)}${plugin.version ? ` · ${escapeHtml(plugin.version)}` : ''}${plugin.update ? ' · update available' : ''}</small></span>
+      ${plugin.canToggle
+        ? `<label class="switch" title="${plugin.status.startsWith('active') ? 'Deactivate' : 'Activate'} ${escapeHtml(plugin.title)}"><input type="checkbox" data-plugin="${escapeHtml(plugin.name)}"${plugin.status.startsWith('active') ? ' checked' : ''}${pluginState.busy ? ' disabled' : ''} /><span class="switch-track"><span class="switch-thumb"></span></span></label>`
+        : `<span class="badge">${escapeHtml(plugin.status)}</span>`}
+    </div>`).join('');
+  return `${rows || '<p class="detail-note">No plugins are installed.</p>'}
+    <div class="panel-actions plugin-actions">
+      <button class="button button-ghost button-small" data-action="plugins-reload" type="button"${pluginState.busy ? ' disabled' : ''}>${icon('refresh')}Reload</button>
+      <button class="button button-ghost button-small danger-text" data-action="plugins-off" type="button"${pluginState.busy || !pluginState.plugins.some((plugin) => plugin.status === 'active') ? ' disabled' : ''}>Deactivate all</button>
+    </div>`;
+}
+
+async function loadPlugins(site, operation = () => bridge.listPlugins(site.id)) {
+  pluginState = { ...pluginState, siteId: site.id, open: true, busy: true, status: pluginState.siteId === site.id && pluginState.status === 'ready' ? 'ready' : 'loading' };
+  refreshPluginsUi(site);
+  try {
+    pluginState = { siteId: site.id, open: true, busy: false, status: 'ready', plugins: await operation(), error: '' };
+  } catch (error) {
+    pluginState = { siteId: site.id, open: true, busy: false, status: 'error', plugins: [], error: error.message };
+  }
+  refreshPluginsUi(site);
+}
+
+function refreshPluginsUi(site) {
+  if (selectedSiteId !== site.id) return;
+  const body = $('#plugins-body');
+  if (body) body.innerHTML = renderPluginList(site);
+  const badge = $('#plugins-badge');
+  if (badge && pluginState.status === 'ready') badge.textContent = `${pluginState.plugins.filter((plugin) => plugin.status.startsWith('active')).length} active`;
+}
+
 function renderGitSection(site) {
   if (!site.gitRepository) {
     return `<details class="detail-section addon"><summary><strong>${icon('branch')}Git</strong><span class="badge">Add-on · off</span></summary>
@@ -483,15 +547,17 @@ function renderDetail() {
         <button class="icon-button" data-action="more" type="button" title="More actions" aria-label="More actions">${icon('more')}</button>
       </div>
     </div>
-    <div class="url-bar"><span class="url-label">Local</span><span class="url-value selectable">${escapeHtml(siteUrl(site).replace(/^https?:\/\//, ''))}</span><button class="button button-quiet button-small" data-action="open-url" type="button"${site.running ? '' : ' disabled'}>${icon('external')}Open</button></div>
+    <div class="url-bar"><span class="url-label">Local</span><span class="url-value selectable">${escapeHtml(siteUrl(site).replace(/^https?:\/\//, ''))}</span><button class="button button-quiet button-small" data-action="admin" type="button" title="Open WordPress admin already logged in (Ctrl+Shift+L)">${icon('key')}WP Admin</button><button class="button button-quiet button-small" data-action="open-url" type="button"${site.running ? '' : ' disabled'}>${icon('external')}Open</button></div>
     <div class="stat-grid">
-      <div class="stat"><span class="stat-label">WordPress</span><strong>${escapeHtml(site.wordpressVersion || 'Unknown')}</strong></div>
-      <div class="stat"><span class="stat-label">PHP</span><strong>${escapeHtml(site.phpVersion || 'Bundled')}</strong></div>
+      <button class="stat stat-button" data-action="wordpress" type="button" title="Change the WordPress version"><span class="stat-label">WordPress</span><strong>${escapeHtml(site.wordpressVersion || 'Unknown')}</strong><span class="stat-change">Change…</span></button>
+      <button class="stat stat-button" data-action="php" type="button" title="Change the PHP version"><span class="stat-label">PHP</span><strong>${escapeHtml(site.phpVersion || 'Bundled')}</strong><span class="stat-change">Change…</span></button>
       <div class="stat"><span class="stat-label">Port</span><strong>${escapeHtml(site.port)}</strong></div>
     </div>
+    ${versionNotes(site)}
     ${renderRemoteSection(site)}
     <section class="detail-section"><div class="section-title"><strong>${icon('database')}Local database</strong><span class="badge selectable">${escapeHtml(site.database?.name || '')}</span></div>
       <div class="panel-actions"><button class="button button-ghost button-small" data-action="db-export" type="button">${icon('download')}Export…</button><button class="button button-ghost button-small" data-action="db-import" type="button">${icon('upload')}Import…</button><button class="button button-ghost button-small" data-action="backups" type="button">${icon('history')}Local backups</button></div></section>
+    ${renderPluginsSection(site)}
     ${renderGitSection(site)}
     <section class="detail-section danger-zone"><button class="button button-ghost button-small danger-text" data-action="delete" type="button">${icon('trash')}Delete this local site…</button></section>`;
   ui.detail.scrollTop = scrollTop;
@@ -503,6 +569,15 @@ function renderDetail() {
     }
     details.addEventListener('toggle', () => { if (details.open) loadGitStatus(site.id); });
   }
+  const plugins = $('#plugins-details');
+  plugins?.addEventListener('toggle', () => {
+    if (!plugins.open) {
+      if (pluginState.siteId === site.id) pluginState.open = false;
+      return;
+    }
+    if (pluginState.siteId !== site.id || pluginState.status !== 'ready') loadPlugins(site);
+    else pluginState.open = true;
+  });
   updateGitActivity();
   updateSiteActivity();
 }
@@ -699,6 +774,7 @@ async function openPullDialog(accountId, remotePath) {
             <dt>Database</dt><dd>${escapeHtml(inspection.database)} · tables ${escapeHtml(inspection.tablePrefix)}* · ${escapeHtml(formatBytes(inspection.databaseBytes))}</dd>
             <dt>Files</dt><dd>${escapeHtml(formatBytes((inspection.totalKb || 0) * 1024))} (uploads ${escapeHtml(formatBytes((inspection.uploadsKb || 0) * 1024))})</dd>
             <dt>Server</dt><dd>${escapeHtml(inspection.serverVersion || 'Unknown')}</dd>
+            <dt>PHP</dt><dd>${escapeHtml(describeServerPhp(inspection.php))}</dd>
           </dl>
           ${inspection.warnings.map((warning) => `<p class="inline-warning">${escapeHtml(warning)}</p>`).join('')}
           ${existing ? '<p class="inline-warning">You already have a local copy of this project. Pulling again creates a second copy; use "Refresh from cPanel" on the existing site to update it instead.</p>' : ''}
@@ -763,7 +839,8 @@ async function openPushDialog(site) {
           ${drift}
           ${preview.warnings.map((warning) => `<p class="inline-warning">${escapeHtml(warning)}</p>`).join('')}
           <fieldset class="scope-list"><legend>What to push</legend>
-            ${Object.entries(PUSH_SCOPE_LABELS).map(([scope, [label, hint]]) => `<label class="checkbox-row"><input name="scope-${scope}" type="checkbox"${scopeDefaults[scope] ? ' checked' : ''} /><span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(hint)}</small></span></label>`).join('')}
+            ${Object.entries(PUSH_SCOPE_LABELS).map(([scope, [label, hint]]) => `<label class="checkbox-row"><input name="scope-${scope}" type="checkbox"${scopeDefaults[scope] ? ' checked' : ''} /><span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(hint)}</small>${scope === 'core' && site.remote?.wordpressVersion && site.wordpressVersion && site.remote.wordpressVersion !== site.wordpressVersion
+              ? `<small class="scope-warning">This changes the live site from WordPress ${escapeHtml(site.remote.wordpressVersion)} to ${escapeHtml(site.wordpressVersion)}.</small>` : ''}</span></label>`).join('')}
           </fieldset>
           <div class="field-grid"><label class="field wide"><span>Type <code class="confirm-term">${escapeHtml(preview.confirmationText)}</code> to confirm</span><input name="confirmation" autocomplete="off" required /></label></div>
           <p class="dialog-text small">Files you deleted locally are not deleted on the server. wp-config.php and .htaccess on the server are never changed.</p>`);
@@ -859,6 +936,135 @@ async function openDeleteDialog(site) {
   notify('Local site deleted.');
 }
 
+function describeServerPhp(php) {
+  if (!php) return 'Unknown';
+  const server = php.web
+    ? `PHP ${php.web} (${php.handler} in .htaccess)`
+    : php.cli ? `PHP ${php.cli} (command line; the web PHP may differ)` : 'Not detected';
+  const detected = php.web || php.cli;
+  const local = !php.local?.minor ? ''
+    : php.local.matches ? ` · this copy will use PHP ${php.local.minor}`
+      : detected ? ` · not bundled, so this copy will use PHP ${php.local.minor}`
+        : ` · this copy will use PHP ${php.local.minor} (default)`;
+  return `${server}${local}`;
+}
+
+// ---------- per-site tools
+async function openPhpDialog(site) {
+  let versions = [];
+  const choice = await openDialog({
+    kicker: 'PHP version',
+    title: `PHP for ${site.name}`,
+    submitLabel: 'Switch PHP',
+    body: '<div class="panel-status"><span class="spinner" aria-hidden="true"></span>Reading bundled PHP versions…</div>',
+    onOpen: async () => {
+      $('#action-submit').disabled = true;
+      versions = await bridge.phpVersions();
+      const live = site.remote?.phpVersion;
+      setDialogBody(`
+        <p class="dialog-text">Each site runs on its own PHP. ${live ? `The live server uses <strong>PHP ${escapeHtml(live)}</strong>.` : ''} ${site.running ? 'The site restarts on the new version.' : ''}</p>
+        <div class="choice-list" role="radiogroup">${versions.map((entry) => `
+          <label class="choice-row"><input type="radio" name="minor" value="${escapeHtml(entry.minor)}"${entry.minor === site.phpVersion ? ' checked' : ''} />
+            <span><strong>PHP ${escapeHtml(entry.minor)}</strong><small>${escapeHtml(entry.version)}${entry.isDefault ? ' · default' : ''}${entry.minor === live ? ' · matches the live server' : ''}${entry.minor === site.phpVersion ? ' · current' : ''}</small></span></label>`).join('')}
+        </div>
+        <p class="dialog-text small">Settings for this site go in its own php.ini. <button class="link-button" type="button" data-edit-ini>Edit php.ini</button></p>`);
+      $('[data-edit-ini]').addEventListener('click', () => bridge.editPhpIni(site.id).catch((error) => showDialogError(error.message)));
+      $('#action-submit').disabled = false;
+    },
+    onSubmit: (form) => {
+      const minor = new FormData(form).get('minor');
+      if (!minor) throw new Error('Choose a PHP version.');
+      return String(minor);
+    }
+  });
+  if (!choice || choice === site.phpVersion) return;
+  try {
+    applyState(await runOperation(`Switching ${site.name} to PHP ${choice}`, () => bridge.setPhpVersion(site.id, choice)));
+    render();
+    notify(`${site.name} now runs on PHP ${choice}.`);
+  } catch (error) {
+    alertDialog('PHP was not changed', error.message, 'PHP version');
+  }
+}
+
+async function openWordPressDialog(site) {
+  const version = await openDialog({
+    kicker: 'WordPress version',
+    title: `WordPress for ${site.name}`,
+    submitLabel: 'Change WordPress',
+    danger: true,
+    body: '<div class="panel-status"><span class="spinner" aria-hidden="true"></span>Asking WordPress.org for releases…</div>',
+    onOpen: async () => {
+      $('#action-submit').disabled = true;
+      let releases = [];
+      let listError = '';
+      try {
+        releases = await bridge.wordpressVersions();
+      } catch (error) {
+        listError = error.message;
+      }
+      setDialogBody(`
+        <p class="dialog-text">This copy runs <strong>WordPress ${escapeHtml(site.wordpressVersion || 'unknown')}</strong>. The local database is backed up first, then the new core is downloaded from WordPress.org, checked against its checksums, and the database is updated. Themes, plugins, and uploads are not touched.</p>
+        ${listError ? `<p class="inline-warning">${escapeHtml(listError)} You can still type a version.</p>` : ''}
+        <div class="field-grid">
+          <label class="field wide"><span>Version</span><select name="version">
+            ${releases.map((release) => `<option value="${escapeHtml(release.version)}"${release.version === site.wordpressVersion ? ' disabled' : ''}>${escapeHtml(release.version)}${release.status === 'latest' ? ' (latest)' : ''}${release.insecure ? ' (insecure)' : ''}${release.version === site.wordpressVersion ? ' (current)' : ''}</option>`).join('')}
+            <option value="">Another version…</option>
+          </select></label>
+          <label class="field wide" data-custom hidden><span>Exact version</span><input name="custom" placeholder="6.8.3" autocomplete="off" /></label>
+        </div>
+        <p class="dialog-text small">Going back to an older version can leave the database ahead of the code; the backup is in Local backups if you need it.</p>
+        ${site.remote ? `<p class="inline-warning">This changes only the local copy. The live site keeps WordPress ${escapeHtml(site.remote.wordpressVersion || 'its version')} until you push with “WordPress core and other files” ticked.</p>` : ''}`);
+      const select = $('#action-body select[name="version"]');
+      const sync = () => { $('[data-custom]').hidden = select.value !== ''; };
+      select.addEventListener('change', sync);
+      select.value = releases.find((release) => release.version !== site.wordpressVersion)?.version ?? '';
+      sync();
+      $('#action-submit').disabled = false;
+    },
+    onSubmit: (form) => {
+      const data = new FormData(form);
+      const chosen = String(data.get('version') || data.get('custom') || '').trim();
+      if (!/^\d+\.\d+(?:\.\d+)?$/.test(chosen)) throw new Error('Choose a version, or type one such as 6.8.3.');
+      if (chosen === site.wordpressVersion) throw new Error(`This site already runs WordPress ${chosen}.`);
+      return chosen;
+    }
+  });
+  if (!version) return;
+  try {
+    applyState(await runOperation(`Installing WordPress ${version}`, () => bridge.setWordPressVersion(site.id, version)));
+    render();
+    notify(`${site.name} now runs WordPress ${version}. The previous database is in Local backups.`);
+  } catch (error) {
+    alertDialog('WordPress was not changed', `${error.message}\n\nThe database backup taken before the change is in Local backups.`, 'WordPress version');
+  }
+}
+
+// Opens wp-admin already logged in. With several administrators, asks which.
+async function loginAsAdmin(site) {
+  notify(site.running ? 'Opening WordPress admin…' : `Starting ${site.name} and opening WordPress admin…`);
+  const admins = await bridge.listAdmins(site.id);
+  if (!admins.length) throw new Error('This site has no administrator accounts.');
+  let userId = admins[0].id;
+  if (admins.length > 1) {
+    userId = await openDialog({
+      kicker: 'Login as admin',
+      title: 'Log in as which administrator?',
+      submitLabel: 'Open WordPress admin',
+      body: `<div class="choice-list" role="radiogroup">${admins.map((admin, index) => `
+        <label class="choice-row"><input type="radio" name="user" value="${admin.id}"${index === 0 ? ' checked' : ''} />
+          <span><strong>${escapeHtml(admin.name)}</strong><small>${escapeHtml(admin.login)}${admin.email ? ` · ${escapeHtml(admin.email)}` : ''}</small></span></label>`).join('')}</div>
+        <p class="dialog-text small">Brain Press uses a one-time link that expires after a minute. No password is stored.</p>`,
+      onSubmit: (form) => Number(new FormData(form).get('user'))
+    });
+    if (!userId) return;
+  }
+  const result = await bridge.loginAsAdmin(site.id, userId);
+  applyState(result);
+  render();
+  notify(`Opened WordPress admin as ${result.user}.`);
+}
+
 async function openCreateDialog() {
   const created = await openDialog({
     kicker: 'New blank site',
@@ -938,6 +1144,21 @@ async function runSiteAction(action, target, siteId = selectedSiteId) {
       case 'open':
       case 'open-url': await bridge.openUrl(site.id); return;
       case 'open-live': await bridge.openLiveUrl(site.id); return;
+      case 'admin': await loginAsAdmin(site); return;
+      case 'php': await openPhpDialog(site); return;
+      case 'wordpress': await openWordPressDialog(site); return;
+      case 'plugins-reload': await loadPlugins(site); return;
+      case 'plugins-off': {
+        const confirmed = await openDialog({
+          kicker: 'Plugins',
+          title: `Deactivate every plugin in ${site.name}?`,
+          submitLabel: 'Deactivate all',
+          danger: true,
+          body: '<p class="dialog-text">Useful when a plugin breaks the site and you are not sure which. Must-use plugins stay on. Turn plugins back on one at a time to find the culprit.</p>'
+        });
+        if (confirmed) await loadPlugins(site, () => bridge.deactivateAllPlugins(site.id));
+        return;
+      }
       case 'push': await openPushDialog(site); return;
       case 'refresh': await openRefreshDialog(site); return;
       case 'delete': await openDeleteDialog(site); return;
@@ -1186,6 +1407,16 @@ document.addEventListener('pointermove', (event) => {
   panel.style.setProperty('--spot-x', `${event.clientX - rect.left}px`);
   panel.style.setProperty('--spot-y', `${event.clientY - rect.top}px`);
 }, { passive: true });
+
+ui.detail.addEventListener('change', async (event) => {
+  const toggle = event.target.closest('input[data-plugin]');
+  const site = selectedSite();
+  if (!toggle || !site) return;
+  const { plugin } = toggle.dataset;
+  const active = toggle.checked;
+  await loadPlugins(site, () => bridge.setPluginActive(site.id, plugin, active));
+  if (pluginState.status === 'ready') notify(`${plugin} ${active ? 'activated' : 'deactivated'}.`);
+});
 
 ui.detail.addEventListener('submit', async (event) => {
   event.preventDefault();

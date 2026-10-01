@@ -11,6 +11,7 @@ const { SiteManager } = require('../src/runtime/site-manager');
 const { WPCLIManager } = require('../src/runtime/wpcli-manager');
 const { buildAccount } = require('../src/remote/accounts');
 const { SyncManager } = require('../src/remote/sync-manager');
+const { createLoginToken } = require('../src/runtime/site-tools');
 const { allocatePort } = require('../src/runtime/ports');
 const { findBash, startFakeCpanel } = require('../test-support/fake-cpanel');
 
@@ -215,6 +216,9 @@ test('pull a cPanel WordPress site, change it locally, push it back, and restore
   assert.equal(inspection.tablePrefix, 'wp_');
   assert.ok(inspection.warnings.some((warning) => /shared with/.test(warning)), 'shared database is reported');
   assert.equal(JSON.stringify(inspection).includes(REMOTE_DB_PASSWORD), false, 'the database password never leaves the main process');
+  assert.equal(inspection.php.web, '8.4', 'the web PHP comes from the cPanel handler in .htaccess');
+  assert.equal(inspection.php.handler, 'ea-php84');
+  assert.deepEqual(inspection.php.local, { minor: '8.4', matches: true });
 
   // --- Pull.
   const progress = [];
@@ -225,6 +229,9 @@ test('pull a cPanel WordPress site, change it locally, push it back, and restore
   assert.ok(progress.includes('Pull complete'));
   assert.equal(pulled.remote.path, 'public_html/project1');
   assert.equal(pulled.remote.url, 'https://example.test/project1');
+  assert.equal(pulled.phpVersion, '8.4', 'the local copy runs the PHP the server uses');
+  assert.equal(pulled.remote.phpVersion, '8.4');
+  assert.equal(pulled.remote.wordpressVersion, pulled.wordpressVersion);
   const localUrl = `http://localhost:${pulled.port}`;
   const localConfig = fs.readFileSync(path.join(pulled.folderPath, 'wp-config.php'), 'utf8');
   assert.match(localConfig, new RegExp(`'DB_NAME', '${pulled.database.name}'`));
@@ -251,6 +258,9 @@ test('pull a cPanel WordPress site, change it locally, push it back, and restore
   const themeDir = fs.readdirSync(path.join(pulled.folderPath, 'wp-content', 'themes'))
     .find((entry) => fs.statSync(path.join(pulled.folderPath, 'wp-content', 'themes', entry)).isDirectory());
   fs.writeFileSync(path.join(pulled.folderPath, 'wp-content', 'themes', themeDir, 'brainpress-push.txt'), 'made locally');
+  // Login as admin leaves its local-only plugin and token in mu-plugins.
+  createLoginToken(pulled.folderPath, 1);
+  fs.writeFileSync(path.join(pulled.folderPath, 'wp-content', 'mu-plugins', 'site-helper.php'), '<?php // pushed with plugins');
   await evalPhp(pulled.folderPath, `
     update_option('blogname', 'Changed Locally');
     wp_insert_post(['post_title' => 'Made locally', 'post_status' => 'publish', 'post_content' => '<a href="${localUrl}/new-page/">New</a>']);`);
@@ -267,7 +277,7 @@ test('pull a cPanel WordPress site, change it locally, push it back, and restore
   await assert.rejects(sync.push(pulled, { scopes: { database: true }, confirmation: 'wrong' }), /Type project1/);
   await assert.rejects(sync.push(pulled, { scopes: { database: true }, confirmation: 'project1' }), /live database changed/);
   const pushed = await sync.push(pulled, {
-    scopes: { database: true, themes: true }, confirmation: 'project1', acknowledgeDrift: true
+    scopes: { database: true, themes: true, plugins: true }, confirmation: 'project1', acknowledgeDrift: true
   });
   assert.match(pushed.backup, /^\d{8}-\d{6}$/);
 
@@ -285,6 +295,10 @@ test('pull a cPanel WordPress site, change it locally, push it back, and restore
   assert.ok(fs.existsSync(path.join(sites.project1, 'wp-content', 'themes', themeDir, 'brainpress-push.txt')));
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(sites.project1, 'wp-config.php'))).digest('hex'), remoteConfigHash, 'remote wp-config.php is never overwritten');
   assert.match(fs.readFileSync(path.join(sites.project1, '.htaccess'), 'utf8'), /ea-php84/, 'remote .htaccess is never overwritten');
+  assert.ok(fs.existsSync(path.join(sites.project1, 'wp-content', 'mu-plugins', 'site-helper.php')), 'mu-plugins are pushed with plugins');
+  for (const file of ['brainpress-login.php', '.brainpress-login.json']) {
+    assert.equal(fs.existsSync(path.join(sites.project1, 'wp-content', 'mu-plugins', file)), false, `${file} stays on this computer`);
+  }
   const backupDir = path.join(home, '.brainpress', 'backups', 'public_html_project1', pushed.backup);
   for (const file of ['db.sql.gz', 'files.tar.gz', 'manifest.txt']) assert.ok(fs.existsSync(path.join(backupDir, file)), `${file} backup exists`);
   assert.equal(fs.readdirSync(path.join(home, '.brainpress', 'tmp')).filter((name) => !name.startsWith('status.')).length, 0, 'uploads are cleaned up');

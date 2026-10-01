@@ -5,6 +5,9 @@ Brain Press bundles the following third-party Windows x64 runtimes. Keep their o
 | Component | Version | Upstream license | Preserved notice in build runtime | Source/release |
 | --- | --- | --- | --- | --- |
 | PHP | 8.4.26 NTS | PHP License 3.01 / Modified BSD | `runtime/php/license.txt`, `runtime/php/readme-redist-bins.txt`, and notices under `runtime/php/ext/` | [PHP Windows releases](https://windows.php.net/downloads/releases/) |
+| PHP | 8.1.34 NTS | PHP License 3.01 / Modified BSD | `runtime/php-8.1/license.txt`, `runtime/php-8.1/readme-redist-bins.txt`, and notices under `runtime/php-8.1/ext/` | [PHP Windows releases](https://windows.php.net/downloads/releases/) |
+| PHP | 8.2.34 NTS | PHP License 3.01 / Modified BSD | `runtime/php-8.2/license.txt`, `runtime/php-8.2/readme-redist-bins.txt`, and notices under `runtime/php-8.2/ext/` | [PHP Windows releases](https://windows.php.net/downloads/releases/) |
+| PHP | 8.3.35 NTS | PHP License 3.01 / Modified BSD | `runtime/php-8.3/license.txt`, `runtime/php-8.3/readme-redist-bins.txt`, and notices under `runtime/php-8.3/ext/` | [PHP Windows releases](https://windows.php.net/downloads/releases/) |
 | MariaDB Server | 11.8.9 | GPL-2.0 | `runtime/mariadb/COPYING`, `runtime/mariadb/THIRDPARTY`, `runtime/mariadb/CREDITS`, and packaged documentation | [MariaDB 11.8.9 source](https://archive.mariadb.org/mariadb-11.8.9/source/) |
 | MinGit / Git for Windows | 2.55.0.windows.5 | GPL-2.0 for Git plus component-specific licenses | `runtime/git/LICENSE.txt`, MinGit's complete runtime tree, and its bundled documentation | [Git for Windows v2.55.0.windows.5](https://github.com/git-for-windows/git/tree/v2.55.0.windows.5) |
 | WordPress core | 7.1.2 (build manifest pinned) | GPL-2.0-or-later | `runtime/wordpress/<version>/license.txt` | [WordPress 7.1.2 source](https://wordpress.org/download/releases/7.1.2/) |
@@ -29,6 +32,9 @@ The runtime preparation script pins the following source archives and rejects an
 | Archive | SHA-256 |
 | --- | --- |
 | `php-8.4.26-nts-Win32-vs17-x64.zip` | `da68394f9193b7f6b89d0c76861a4034ae10efee7fd55a7255d8118c2acf70d7` |
+| `php-8.1.34-nts-Win32-vs16-x64.zip` | `9cfe246cb144076c16f5913a3ef88a474c3dd7e60f0f0c8bb95faf68674016cc` |
+| `php-8.2.34-nts-Win32-vs16-x64.zip` | `03249b5c9414c6dbe30276f4a7598bd9d2a7417ee81f709b06b99e9c4a2aff4f` |
+| `php-8.3.35-nts-Win32-vs16-x64.zip` | `25a8e2ac9ff30f1d768d1447c09a600617fa6e6082729f6e95f008b59c91fe45` |
 | `mariadb-11.8.9-winx64.zip` | `830c46727d9278eae212ae3eca44eeb9e71b2a68704e95f344a64fba7b1963f5` |
 | `MinGit-2.55.0.5-64-bit.zip` | `56d7b226b7693196cfc71fef26568f536c4a021ab6c37ff2db4287bed908e96e` |
 | `wp-cli-2.12.0.phar` | `ce34ddd838f7351d6759068d09793f26755463b4a4610a5a5c0a97b68220d85c` |

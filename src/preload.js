@@ -50,6 +50,17 @@ contextBridge.exposeInMainWorld('brainpress', {
   restoreBackup: (id, backupId, confirmation) => ipcRenderer.invoke('site:restore', id, backupId, confirmation),
   onProgress: (listener) => subscribe('brainpress:progress', listener),
 
+  phpVersions: () => ipcRenderer.invoke('site:php-versions'),
+  setPhpVersion: (id, minor) => ipcRenderer.invoke('site:set-php', id, minor),
+  editPhpIni: (id) => ipcRenderer.invoke('site:edit-php-ini', id),
+  wordpressVersions: () => ipcRenderer.invoke('site:wp-versions'),
+  setWordPressVersion: (id, version) => ipcRenderer.invoke('site:set-wp', id, version),
+  listAdmins: (id) => ipcRenderer.invoke('site:admins', id),
+  loginAsAdmin: (id, userId) => ipcRenderer.invoke('site:login-admin', id, userId),
+  listPlugins: (id) => ipcRenderer.invoke('site:plugins', id),
+  setPluginActive: (id, name, active) => ipcRenderer.invoke('site:plugin-set', id, name, active),
+  deactivateAllPlugins: (id) => ipcRenderer.invoke('site:plugins-off', id),
+
   enableGit: (id) => ipcRenderer.invoke('site:git-enable', id),
   gitStatus: (id) => ipcRenderer.invoke('site:git-status', id),
   connectGit: (id, url) => ipcRenderer.invoke('site:git-connect', id, url),

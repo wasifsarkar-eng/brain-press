@@ -39,6 +39,26 @@ function createPhpIni({ extensionPath, logPath, tempPath }) {
   ].join('\r\n');
 }
 
+// Each site has its own php.ini. Brain Press rewrites everything above this
+// line (paths, extensions, defaults); what the user adds below it is kept.
+const USER_SETTINGS_MARKER = '; ---- Your settings for this site. Lines below are kept when Brain Press updates this file. ----';
+
+function createSitePhpIni({ extensionPath, logPath, tempPath, userSettings = '' }) {
+  return [
+    '; php.ini for one Brain Press site.',
+    createPhpIni({ extensionPath, logPath, tempPath }).trimEnd(),
+    USER_SETTINGS_MARKER,
+    userSettings.replace(/^\r?\n/, '')
+  ].join('\r\n');
+}
+
+function userSettingsFrom(existing) {
+  const index = existing.indexOf(USER_SETTINGS_MARKER);
+  return index < 0 ? '' : existing.slice(index + USER_SETTINGS_MARKER.length).replace(/^\r?\n/, '');
+}
+
+const DEFAULT_PHP_MINOR = '8.4';
+
 class RuntimeManager {
   constructor({ userDataPath, resourcesPath, isPackaged, safeStorage, processFactory }) {
     this.paths = resolveRuntimePaths(userDataPath);
@@ -127,8 +147,59 @@ class RuntimeManager {
       tempPath: this.paths.cache,
       logger
     });
+    this.runtimeManifest = runtimeManifest;
     this.initialized = true;
     return this;
+  }
+
+  // The PHP versions bundled with this build, newest first. The default
+  // (runtime/php) is 8.4; older ones live in runtime/php-8.x.
+  listPhpRuntimes() {
+    const listed = Array.isArray(this.runtimeManifest?.phpVersions) && this.runtimeManifest.phpVersions.length
+      ? this.runtimeManifest.phpVersions
+      : (() => {
+          try {
+            return fs.readdirSync(this.runtimeRoot)
+              .map((name) => (name === 'php' ? { minor: DEFAULT_PHP_MINOR, folder: name } : /^php-(\d+\.\d+)$/.test(name) ? { minor: name.slice(4), folder: name } : null))
+              .filter(Boolean);
+          } catch {
+            return [];
+          }
+        })();
+    return listed
+      .map((entry) => ({ minor: entry.minor, version: entry.version || entry.minor, root: path.join(this.runtimeRoot, entry.folder), isDefault: entry.folder === 'php' }))
+      .filter((entry) => fs.existsSync(path.join(entry.root, 'php.exe')))
+      .sort((a, b) => b.minor.localeCompare(a.minor, undefined, { numeric: true }));
+  }
+
+  resolvePhpRuntime(minor) {
+    const runtimes = this.listPhpRuntimes();
+    return runtimes.find((entry) => entry.minor === String(minor)) || null;
+  }
+
+  defaultPhpRuntime() {
+    const runtimes = this.listPhpRuntimes();
+    return runtimes.find((entry) => entry.isDefault) || runtimes[0] || null;
+  }
+
+  sitePhpIniPath(siteId) {
+    if (!/^[a-zA-Z0-9-]{1,64}$/.test(String(siteId))) throw new Error('Invalid site id.');
+    return path.join(this.paths.config, 'sites', String(siteId), 'php.ini');
+  }
+
+  // Writes the site's php.ini for one PHP version, keeping the user's own lines.
+  writeSitePhpIni(siteId, phpRuntime) {
+    const iniPath = this.sitePhpIniPath(siteId);
+    fs.mkdirSync(path.dirname(iniPath), { recursive: true });
+    const existing = fs.existsSync(iniPath) ? fs.readFileSync(iniPath, 'utf8') : '';
+    const next = createSitePhpIni({
+      extensionPath: path.join(phpRuntime.root, 'ext'),
+      logPath: path.join(this.paths.logs, `php-${siteId}.log`),
+      tempPath: this.paths.cache,
+      userSettings: userSettingsFrom(existing) || '; For example: memory_limit=512M\r\n'
+    });
+    if (next !== existing) fs.writeFileSync(iniPath, next);
+    return iniPath;
   }
 
   async getStatus() {
@@ -154,4 +225,4 @@ class RuntimeManager {
   }
 }
 
-module.exports = { RuntimeManager, createPhpIni, PHP_EXTENSIONS };
+module.exports = { DEFAULT_PHP_MINOR, RuntimeManager, USER_SETTINGS_MARKER, createPhpIni, createSitePhpIni, userSettingsFrom, PHP_EXTENSIONS };

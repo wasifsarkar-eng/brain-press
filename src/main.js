@@ -5,6 +5,7 @@ const { RuntimeManager } = require('./runtime/runtime-manager');
 const { SiteManager, localSiteUrl } = require('./runtime/site-manager');
 const { buildAccount, publicAccount } = require('./remote/accounts');
 const { SyncManager } = require('./remote/sync-manager');
+const { SiteTools } = require('./runtime/site-tools');
 const { STATE_FILE, legacyUserDataCandidates, migrateLegacyUserData } = require('./legacy-migration');
 const { MENU_IDS, buildMenuTemplate, buildSiteContextTemplate } = require('./app-menu');
 const { THEMES, normalizeTheme, themeById } = require('./themes');
@@ -38,6 +39,7 @@ let state = { workspacePath: '', sites: [], accounts: [] };
 let runtimeManager;
 let siteManager;
 let syncManager;
+let siteTools;
 let mainWindow;
 let isQuitting = false;
 
@@ -501,6 +503,55 @@ function registerHandlers() {
     return publicState();
   });
 
+  // --- Per-site tools: PHP and WordPress versions, admin login, plugins
+  ipcMain.handle('site:php-versions', async () => {
+    await runtimeManager.initialize();
+    return runtimeManager.listPhpRuntimes().map(({ minor, version, isDefault }) => ({ minor, version, isDefault }));
+  });
+
+  ipcMain.handle('site:set-php', async (_event, siteId, minor) => {
+    await siteManager.setPhpVersion(requireSite(siteId), String(minor || ''));
+    return publicState();
+  });
+
+  ipcMain.handle('site:edit-php-ini', async (_event, siteId) => {
+    const site = requireSite(siteId);
+    await runtimeManager.initialize();
+    const iniPath = runtimeManager.writeSitePhpIni(site.id, siteManager.phpRuntimeFor(site));
+    const error = await shell.openPath(iniPath);
+    if (error) throw new Error(error);
+    return iniPath;
+  });
+
+  ipcMain.handle('site:wp-versions', async () => siteTools.listWordPressVersions());
+
+  ipcMain.handle('site:set-wp', async (_event, siteId, version) => {
+    const site = requireSite(siteId);
+    const backup = syncManager.localBackupPath(site.id, 'local-before-wordpress-change');
+    await siteTools.setWordPressVersion(site, String(version || ''), {
+      backupPath: backup,
+      onProgress: (event) => sendProgress('wordpress', event)
+    });
+    syncManager.pruneLocalBackups(site.id);
+    return publicState();
+  });
+
+  ipcMain.handle('site:admins', async (_event, siteId) => siteTools.listAdmins(requireSite(siteId)));
+
+  // Starts the site if needed, then opens the browser already logged in, with
+  // a single-use token that expires after a minute.
+  ipcMain.handle('site:login-admin', async (_event, siteId, userId) => {
+    const site = requireSite(siteId);
+    if (!runtimeManager.php.getSiteStatus(site.id).running) await siteManager.start(site);
+    const { url, user } = await siteTools.adminLoginUrl(site, Number(userId));
+    await shell.openExternal(url);
+    return { ...(await publicState()), user: user.login };
+  });
+
+  ipcMain.handle('site:plugins', async (_event, siteId) => siteTools.listPlugins(requireSite(siteId)));
+  ipcMain.handle('site:plugin-set', async (_event, siteId, name, active) => siteTools.setPluginActive(requireSite(siteId), String(name || ''), active === true));
+  ipcMain.handle('site:plugins-off', async (_event, siteId) => siteTools.deactivateAllPlugins(requireSite(siteId)));
+
   // --- Git add-on
   ipcMain.handle('site:git-enable', async (_event, siteId) => {
     await siteManager.enableGit(requireSite(siteId));
@@ -528,6 +579,7 @@ if (!migrationBlocked) app.whenReady().then(() => {
     safeStorage
   });
   siteManager = new SiteManager({ runtime: runtimeManager });
+  siteTools = new SiteTools({ runtime: runtimeManager, siteManager });
   syncManager = new SyncManager({
     runtime: runtimeManager,
     siteManager,

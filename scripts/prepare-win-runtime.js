@@ -8,15 +8,34 @@ const { WordPressManager } = require('../src/runtime/wordpress-manager');
 const projectRoot = path.resolve(__dirname, '..');
 const cachePath = path.join(projectRoot, 'build', 'cache');
 const runtimePath = path.join(projectRoot, 'build', 'runtime');
+// PHP 8.4 is the default (runtime/php). The older versions let each site run
+// on the PHP its live server uses (runtime/php-8.1 ... php-8.3). Hashes are
+// the official ones from windows.php.net/downloads/releases/releases.json.
+const extraPhpVersions = [
+  { minor: '8.1', version: '8.1.34', build: 'vs16', sha256: '9cfe246cb144076c16f5913a3ef88a474c3dd7e60f0f0c8bb95faf68674016cc' },
+  { minor: '8.2', version: '8.2.34', build: 'vs16', sha256: '03249b5c9414c6dbe30276f4a7598bd9d2a7417ee81f709b06b99e9c4a2aff4f' },
+  { minor: '8.3', version: '8.3.35', build: 'vs16', sha256: '25a8e2ac9ff30f1d768d1447c09a600617fa6e6082729f6e95f008b59c91fe45' }
+];
+
 const runtimes = [
   {
     name: 'php',
+    minor: '8.4',
     version: '8.4.26',
     url: 'https://downloads.php.net/~windows/releases/php-8.4.26-nts-Win32-vs17-x64.zip',
     sha256: 'da68394f9193b7f6b89d0c76861a4034ae10efee7fd55a7255d8118c2acf70d7',
     executable: path.join('php.exe'),
     license: ['license.txt', 'license']
   },
+  ...extraPhpVersions.map(({ minor, version, build, sha256 }) => ({
+    name: `php-${minor}`,
+    minor,
+    version,
+    url: `https://downloads.php.net/~windows/releases/php-${version}-nts-Win32-${build}-x64.zip`,
+    sha256,
+    executable: path.join('php.exe'),
+    license: ['license.txt', 'license']
+  })),
   {
     name: 'mariadb',
     version: '11.8.9',
@@ -107,6 +126,15 @@ function findRuntimeRoot(stagingPath, expectedExecutable) {
   throw new Error(`The runtime archive did not contain ${expectedExecutable}.`);
 }
 
+function folderSize(directory) {
+  let total = 0;
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const candidate = path.join(directory, entry.name);
+    total += entry.isDirectory() ? folderSize(candidate) : fs.statSync(candidate).size;
+  }
+  return total;
+}
+
 function findLicense(runtimeRoot, names) {
   const expected = new Set(names.map((name) => name.toLowerCase()));
   const pending = [runtimeRoot];
@@ -155,8 +183,7 @@ async function prepareRuntime(runtime) {
   console.log(`Verified and staged ${runtime.name} ${runtime.version}.`);
 }
 
-function stagePhpRuntimeLibraries() {
-  const phpRoot = path.join(runtimePath, 'php');
+function stagePhpRuntimeLibraries(phpRoot) {
   const mariadbBin = path.join(runtimePath, 'mariadb', 'bin');
   const libraries = [
     'concrt140.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',
@@ -174,7 +201,7 @@ async function main() {
     throw new Error('The current runtime bundle supports Windows x64 builds only.');
   }
   for (const runtime of runtimes) await prepareRuntime(runtime);
-  stagePhpRuntimeLibraries();
+  for (const runtime of runtimes.filter((entry) => entry.minor)) stagePhpRuntimeLibraries(path.join(runtimePath, runtime.name));
   await prepareWpCli();
   const wordpressManager = new WordPressManager({
     cachePath: path.join(runtimePath, 'wordpress'),
@@ -189,11 +216,16 @@ async function main() {
   fs.writeFileSync(path.join(runtimePath, 'runtime-manifest.json'), JSON.stringify({
     target: 'win32-x64',
     runtimes: [
-      ...runtimes.map(({ name, version, url, sha256 }) => ({ name, version, url, sha256 })),
+      ...runtimes.map(({ name, minor, version, url, sha256 }) => ({ name, ...(minor ? { minor } : {}), version, url, sha256 })),
       { name: 'wp-cli', ...wpCli }
     ],
-    wordpressVersion: wordpress.version
+    wordpressVersion: wordpress.version,
+    phpVersions: runtimes.filter((entry) => entry.minor).map(({ name, minor, version }) => ({ minor, version, folder: name, sizeBytes: folderSize(path.join(runtimePath, name)) }))
   }, null, 2));
+  for (const runtime of runtimes.filter((entry) => entry.minor)) {
+    const archive = fs.statSync(path.join(cachePath, `${runtime.name}-${runtime.version}-win-x64.zip`)).size;
+    console.log(`PHP ${runtime.version}: ${(archive / 1048576).toFixed(1)} MB download, ${(folderSize(path.join(runtimePath, runtime.name)) / 1048576).toFixed(1)} MB installed.`);
+  }
 }
 
 main().catch((error) => {
