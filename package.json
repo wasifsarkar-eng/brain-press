@@ -1,15 +1,16 @@
 {
-  "name": "pressdock",
-  "version": "0.2.0",
+  "name": "brain-press",
+  "productName": "Brain Press",
+  "version": "0.6.3",
   "private": true,
-  "author": "PressDock contributors",
+  "author": "Muhammad Wasif",
   "description": "Pull WordPress sites from cPanel, work on them locally, and push them back safely.",
   "main": "src/main.js",
   "scripts": {
     "start": "node scripts/start.js",
     "dev": "node scripts/start.js",
     "test": "node --test --test-concurrency=1",
-    "test:network": "node -e \"process.env.PRESSDOCK_NETWORK_TESTS='1'; require('node:child_process').execFileSync(process.execPath, ['--test', '--test-concurrency=1'], { stdio: 'inherit' })\"",
+    "test:network": "node -e \"process.env.BRAINPRESS_NETWORK_TESTS='1'; require('node:child_process').execFileSync(process.execPath, ['--test', '--test-concurrency=1'], { stdio: 'inherit' })\"",
     "smoke:win": "node scripts/smoke-packaged-app.js",
     "prepare:win-runtime": "node scripts/prepare-win-runtime.js",
     "dist:win": "node scripts/prepare-win-runtime.js && node scripts/build-win.js"
@@ -24,8 +25,8 @@
     "electron-builder": "^26.15.3"
   },
   "build": {
-    "appId": "com.pressdock.desktop",
-    "productName": "PressDock",
+    "appId": "com.brainpress.desktop",
+    "productName": "Brain Press",
     "npmRebuild": false,
     "directories": {
       "output": "release"
@@ -46,7 +47,7 @@
       },
       {
         "from": "LICENSE",
-        "to": "licenses/PressDock-MIT.txt"
+        "to": "licenses/Brain-Press-MIT.txt"
       },
       {
         "from": "THIRD-PARTY-LICENSES.md",
@@ -58,17 +59,18 @@
         "nsis",
         "portable"
       ],
-      "artifactName": "${productName}-${version}-${arch}.${ext}"
+      "artifactName": "Brain-Press-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "shortcutName": "Brain Press"
     },
     "portable": {
-      "artifactName": "${productName}-${version}-portable-${arch}.${ext}"
+      "artifactName": "Brain-Press-${version}-portable-${arch}.${ext}"
     }
   }
 }

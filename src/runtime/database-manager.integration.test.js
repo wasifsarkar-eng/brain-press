@@ -17,7 +17,7 @@ test('bundled MariaDB initializes, isolates a site user, and restarts cleanly', 
   skip: !runtimeAvailable && 'Windows MariaDB bundle has not been staged.',
   timeout: 120000
 }, async (context) => {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'PressDock MariaDB integration '));
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'Brain Press MariaDB integration '));
   const dataPath = path.join(tempRoot, 'database data');
   const logsPath = path.join(tempRoot, 'logs');
   const port = await allocatePort({ start: 3400, end: 3499 });

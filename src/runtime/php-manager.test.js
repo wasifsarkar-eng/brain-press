@@ -6,15 +6,15 @@ const { PhpManager, REQUIRED_EXTENSIONS } = require('./php-manager');
 
 test('missing PHP runtime returns structured diagnostics without PATH fallback', async () => {
   const manager = new PhpManager({
-    phpRoot: path.join(os.tmpdir(), 'pressdock-missing-php-runtime'),
+    phpRoot: path.join(os.tmpdir(), 'brainpress-missing-php-runtime'),
     phpIniPath: path.join(os.tmpdir(), 'php.ini'),
-    logsPath: path.join(os.tmpdir(), 'pressdock-logs')
+    logsPath: path.join(os.tmpdir(), 'brainpress-logs')
   });
 
   const result = await manager.validatePhpRuntime();
   assert.equal(result.valid, false);
   assert.equal(result.version, null);
-  assert.match(result.error, /PressDock PHP runtime is missing/);
+  assert.match(result.error, /Brain Press PHP runtime is missing/);
   assert.deepEqual(Object.keys(result.extensions), []);
 });
 

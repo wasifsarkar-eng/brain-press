@@ -73,7 +73,7 @@ async function installWordPress(siteUrl) {
   const result = await requestOnce(`${siteUrl}/wp-admin/install.php?step=2`, {
     method: 'POST',
     form: {
-      weblog_title: 'PressDock test', user_name: 'admin', admin_password: password, admin_password2: password,
+      weblog_title: 'Brain Press test', user_name: 'admin', admin_password: password, admin_password2: password,
       pw_weak: '1', admin_email: 'admin@example.invalid', blog_public: '0', language: ''
     }
   });
@@ -110,7 +110,7 @@ test('standalone site create/start/stop/restart runs real WordPress without Dock
   skip: !runtimeAvailable && 'Verified Windows PHP, MariaDB, and WordPress runtimes must be staged.',
   timeout: 180000
 }, async (context) => {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'PressDock standalone site '));
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'Brain Press standalone site '));
   const workspacePath = path.join(tempRoot, 'workspace on another drive simulation');
   const userDataPath = path.join(tempRoot, 'private app data');
   fs.mkdirSync(workspacePath, { recursive: true });
@@ -132,21 +132,21 @@ test('standalone site create/start/stop/restart runs real WordPress without Dock
   assert.equal(fs.existsSync(path.join(site.folderPath, 'wp-admin', 'index.php')), true);
   assert.equal(fs.existsSync(path.join(site.folderPath, 'wp-includes', 'version.php')), true);
   assert.equal(fs.existsSync(path.join(site.folderPath, 'wp-config.php')), true);
-  assert.equal(fs.existsSync(path.join(site.folderPath, 'pressdock.json')), true);
+  assert.equal(fs.existsSync(path.join(site.folderPath, 'brainpress.json')), true);
   // Git is an optional add-on, enabled per site.
   assert.equal(fs.existsSync(path.join(site.folderPath, '.git')), false);
   await manager.enableGit(site);
   assert.equal(fs.existsSync(path.join(site.folderPath, '.git')), true);
   assert.match(fs.readFileSync(path.join(site.folderPath, '.gitignore'), 'utf8'), /^wp-config\.php$/m);
   assert.equal(fs.existsSync(path.join(site.folderPath, 'compose.yaml')), false);
-  assert.equal(fs.existsSync(path.join(userDataPath, 'PressDock', 'data', 'mariadb')), true);
+  assert.equal(fs.existsSync(path.join(userDataPath, 'BrainPress', 'data', 'mariadb')), true);
 
   const started = await manager.start(site);
   assert.equal(started.running, true);
-  const health = await get(`http://127.0.0.1:${site.port}/__pressdock_health?token=${encodeURIComponent(manager.running.get(site.id).token)}`);
+  const health = await get(`http://127.0.0.1:${site.port}/__brainpress_health?token=${encodeURIComponent(manager.running.get(site.id).token)}`);
   assert.equal(health.statusCode, 200);
-  assert.match(health.body, /PressDock local runtime/);
-  const config = JSON.parse(fs.readFileSync(path.join(site.folderPath, 'pressdock.json'), 'utf8'));
+  assert.match(health.body, /Brain Press local runtime/);
+  const config = JSON.parse(fs.readFileSync(path.join(site.folderPath, 'brainpress.json'), 'utf8'));
   const password = runtime.credentialStore.get(config.database.credentialId);
   const phpQuote = (value) => `'${String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
   const probePath = path.join(site.folderPath, 'db-probe.php');
@@ -156,7 +156,7 @@ test('standalone site create/start/stop/restart runs real WordPress without Dock
   const probeLog = fs.readFileSync(path.join(runtime.paths.logs, `site-${site.id}.log`), 'utf8');
   assert.equal(databaseProbe.body, '0:', `DB probe returned HTTP ${databaseProbe.statusCode}; body: ${databaseProbe.body}; metadata: ${JSON.stringify(config.database)}; PHP log: ${probeLog}`);
   assert.equal((await get(`http://127.0.0.1:${site.port}/wp-config.php`)).statusCode, 404);
-  assert.equal((await get(`http://127.0.0.1:${site.port}/pressdock.json`)).statusCode, 404);
+  assert.equal((await get(`http://127.0.0.1:${site.port}/brainpress.json`)).statusCode, 404);
   assert.equal((await get(`http://127.0.0.1:${site.port}/.git/config`)).statusCode, 404);
   const wordpress = await get(`${site.domain}/wp-login.php`);
   const phpLog = fs.readFileSync(path.join(runtime.paths.logs, `site-${site.id}.log`), 'utf8');
@@ -198,7 +198,7 @@ test('a new session reclaims database and PHP servers orphaned by a crashed sess
   skip: !runtimeAvailable && 'Verified Windows PHP, MariaDB, and WordPress runtimes must be staged.',
   timeout: 180000
 }, async (context) => {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'PressDock crash recovery '));
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'Brain Press crash recovery '));
   const workspacePath = path.join(tempRoot, 'workspace');
   const userDataPath = path.join(tempRoot, 'app data');
   fs.mkdirSync(workspacePath, { recursive: true });
@@ -220,7 +220,7 @@ test('a new session reclaims database and PHP servers orphaned by a crashed sess
   await crashedSites.start(site);
   const orphanedPhp = crashed.php.getSiteStatus(site.id).pid;
 
-  // The second runtime never saw these processes, like PressDock after a crash.
+  // The second runtime never saw these processes, like Brain Press after a crash.
   await recovered.initialize();
   const started = await recoveredSites.start(site);
   assert.equal(started.running, true);

@@ -11,7 +11,7 @@ class CredentialStore {
 
   assertEncryptionAvailable() {
     if (!this.safeStorage?.isEncryptionAvailable()) {
-      throw new Error('Windows credential encryption is unavailable; PressDock will not store database passwords in plaintext.');
+      throw new Error('Windows credential encryption is unavailable; Brain Press will not store database passwords in plaintext.');
     }
   }
 
@@ -37,7 +37,7 @@ class CredentialStore {
     try {
       return this.safeStorage.decryptString(Buffer.from(encoded, 'base64'));
     } catch {
-      throw new Error(`PressDock could not decrypt stored credential "${key}".`);
+      throw new Error(`Brain Press could not decrypt stored credential "${key}".`);
     }
   }
 

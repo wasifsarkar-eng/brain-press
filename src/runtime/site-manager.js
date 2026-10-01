@@ -6,10 +6,14 @@ const { promisify } = require('node:util');
 const { allocatePort, isPortAvailable } = require('./ports');
 
 const execFileAsync = promisify(execFile);
-const SITE_CONFIG_FILE = 'pressdock.json';
+const SITE_CONFIG_FILE = 'brainpress.json';
+// Written by PressDock, before the rename; renamed the first time a site is read.
+const LEGACY_SITE_CONFIG_FILE = 'pressdock.json';
+const ROUTER_FILE = '.brainpress-router.php';
+const LEGACY_ROUTER_FILE = '.pressdock-router.php';
 const SITE_PORT_RANGE = { start: 8010, end: 8999 };
 
-// pressdock.json lives in a user workspace that may be synced or shared, so the
+// brainpress.json lives in a user workspace that may be synced or shared, so the
 // URL handed to the OS shell is always rebuilt from the validated port.
 function localSiteUrl(site) {
   const port = site?.port;
@@ -88,7 +92,7 @@ function makeSiteConfig({ id, name, slug, wordpressVersion, database, port, crea
 
 const GIT_IGNORE = [
   'wp-config.php',
-  '.pressdock-router.php',
+  ROUTER_FILE,
   '*.log',
   'wp-content/cache/',
   'wp-content/upgrade/',
@@ -96,6 +100,20 @@ const GIT_IGNORE = [
   '!wp-content/uploads/.gitkeep',
   ''
 ].join('\n');
+
+// Sites that enabled Git under PressDock ignore only the old router file.
+function updateGitIgnore(ignorePath) {
+  let current;
+  try {
+    current = fs.readFileSync(ignorePath, 'utf8');
+  } catch {
+    return false;
+  }
+  if (current.split(/\r?\n/).includes(ROUTER_FILE)) return false;
+  const separator = current && !current.endsWith('\n') ? '\n' : '';
+  fs.writeFileSync(ignorePath, `${current}${separator}${ROUTER_FILE}\n`);
+  return true;
+}
 
 function writeJsonAtomic(filePath, value) {
   const temp = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
@@ -109,7 +127,7 @@ class SiteManager {
     this.running = new Map();
     this.queues = new Map();
     // Ports promised to sites that are still being created or pulled, which
-    // have no pressdock.json yet.
+    // have no brainpress.json yet.
     this.pendingPorts = new Set();
   }
 
@@ -216,7 +234,7 @@ class SiteManager {
     }
   }
 
-  // Applies a change to a site's pressdock.json and returns the updated site.
+  // Applies a change to a site's brainpress.json and returns the updated site.
   updateConfig(site, mutate) {
     const configPath = path.join(site.folderPath, SITE_CONFIG_FILE);
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -249,12 +267,21 @@ class SiteManager {
     if (!config || config.id !== site.id) throw new Error('The selected site configuration is missing or invalid.');
     const ignorePath = path.join(config.folderPath, '.gitignore');
     if (!fs.existsSync(ignorePath)) fs.writeFileSync(ignorePath, GIT_IGNORE);
+    else updateGitIgnore(ignorePath);
     return this.runtime.git.init(config.folderPath);
   }
 
   readSite(folderPath) {
     const configPath = path.join(folderPath, SITE_CONFIG_FILE);
-    if (!fs.existsSync(configPath)) return null;
+    if (!fs.existsSync(configPath)) {
+      const legacyPath = path.join(folderPath, LEGACY_SITE_CONFIG_FILE);
+      if (!fs.existsSync(legacyPath)) return null;
+      try {
+        fs.renameSync(legacyPath, configPath);
+      } catch {
+        return null;
+      }
+    }
     try {
       const site = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       if (site.schemaVersion !== 1 || !site.id || !site.slug || !Number.isInteger(site.port)) return null;
@@ -302,8 +329,10 @@ class SiteManager {
     const token = this.runtime.credentialStore.get(`health-${config.id}`) || crypto.randomBytes(32).toString('hex');
     this.runtime.credentialStore.set(`health-${config.id}`, token);
     await this.reclaimOrphanedServer(config, token);
-    const routerPath = path.join(config.folderPath, '.pressdock-router.php');
+    const routerPath = path.join(config.folderPath, ROUTER_FILE);
     fs.writeFileSync(routerPath, this.createRouter(token), { flag: 'w' });
+    fs.rmSync(path.join(config.folderPath, LEGACY_ROUTER_FILE), { force: true });
+    if (config.gitRepository) updateGitIgnore(path.join(config.folderPath, '.gitignore'));
     try {
       const result = await this.runtime.php.startSite({
         siteId: config.id,
@@ -329,18 +358,18 @@ class SiteManager {
   createRouter(token) {
     return `<?php
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
-if (preg_match('~(^|/)(?:\\.|wp-config\\.php|pressdock\\.json)~i', $path)) {
+if (preg_match('~(^|/)(?:\\.|wp-config\\.php|(?:brainpress|pressdock)\\.json)~i', $path)) {
   http_response_code(404);
   exit;
 }
-if ($path === '/__pressdock_health') {
+if ($path === '/__brainpress_health') {
     $provided = $_GET['token'] ?? '';
     if (!hash_equals(${phpString(token)}, $provided)) {
         http_response_code(404);
         exit;
     }
     header('Content-Type: text/plain');
-    echo 'PressDock local runtime';
+    echo 'Brain Press local runtime';
     exit;
 }
 $documentRoot = realpath(__DIR__);
@@ -360,10 +389,10 @@ require $documentRoot . DIRECTORY_SEPARATOR . 'index.php';
 
   probeHealth(port, token) {
     return new Promise((resolve) => {
-      const request = require('node:http').get(`http://127.0.0.1:${port}/__pressdock_health?token=${encodeURIComponent(token)}`, { timeout: 1000 }, (response) => {
+      const request = require('node:http').get(`http://127.0.0.1:${port}/__brainpress_health?token=${encodeURIComponent(token)}`, { timeout: 1000 }, (response) => {
         let body = '';
         response.setEncoding('utf8').on('data', (chunk) => { body += chunk; });
-        response.once('end', () => resolve(response.statusCode === 200 && body === 'PressDock local runtime'));
+        response.once('end', () => resolve(response.statusCode === 200 && body === 'Brain Press local runtime'));
       });
       request.once('error', () => resolve(false));
       request.once('timeout', () => { request.destroy(); resolve(false); });
@@ -379,7 +408,7 @@ require $documentRoot . DIRECTORY_SEPARATOR . 'index.php';
     throw new Error(`The WordPress server did not become ready on port ${port}. Review its site log.`);
   }
 
-  // After a crash, the site's PHP server can outlive PressDock and keep its port.
+  // After a crash, the site's PHP server can outlive Brain Press and keep its port.
   // It is only stopped when it answers this site's secret health token and its
   // recorded PID is still a php.exe process.
   async reclaimOrphanedServer(config, token) {
@@ -424,4 +453,4 @@ require $documentRoot . DIRECTORY_SEPARATOR . 'index.php';
   }
 }
 
-module.exports = { SITE_CONFIG_FILE, SiteManager, createWpConfig, hasGitRemote, localSiteUrl, makeSiteConfig, siteSlug, writeJsonAtomic };
+module.exports = { LEGACY_SITE_CONFIG_FILE, SITE_CONFIG_FILE, updateGitIgnore, SiteManager, createWpConfig, hasGitRemote, localSiteUrl, makeSiteConfig, siteSlug, writeJsonAtomic };

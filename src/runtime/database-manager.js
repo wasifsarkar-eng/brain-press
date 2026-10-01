@@ -15,7 +15,7 @@ function siteDatabaseInfo(siteId, siteName) {
   const cleanName = String(siteName).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 35);
   if (!cleanName) throw new Error('A valid site name is required for its database.');
   const suffix = crypto.createHash('sha256').update(String(siteId)).digest('hex').slice(0, 8);
-  const database = `pressdock_${cleanName}_${suffix}`;
+  const database = `brainpress_${cleanName}_${suffix}`;
   return { database, user: database, password: crypto.randomBytes(32).toString('hex') };
 }
 
@@ -143,7 +143,7 @@ class DatabaseManager {
   async initialize() {
     if (!this.rootPassword) throw new Error('The local database credential is unavailable.');
     if (!this.tools.initializer || !this.tools.client || !fs.existsSync(this.tools.server)) {
-      throw new Error('PressDock MariaDB runtime is missing or incomplete.');
+      throw new Error('Brain Press MariaDB runtime is missing or incomplete.');
     }
     fs.mkdirSync(this.dataPath, { recursive: true });
     const systemTables = path.join(this.dataPath, 'mysql');
@@ -221,7 +221,7 @@ class DatabaseManager {
     return this.getStatus();
   }
 
-  // A server left behind by a crashed PressDock session keeps the port. Only a
+  // A server left behind by a crashed Brain Press session keeps the port. Only a
   // server that accepts this installation's random root password is shut down.
   async reclaimOrphanedServer(timeoutMs = 15000) {
     try {

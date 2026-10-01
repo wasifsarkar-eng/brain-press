@@ -2,7 +2,7 @@
 	"version": "2.0.0",
 	"tasks": [
 		{
-			"label": "PressDock: Run tests",
+			"label": "Brain Press: Run tests",
 			"type": "shell",
 			"command": "npm",
 			"args": ["test"],
@@ -10,7 +10,7 @@
 			"problemMatcher": []
 		},
 		{
-			"label": "PressDock: Run tests including network downloads",
+			"label": "Brain Press: Run tests including network downloads",
 			"type": "shell",
 			"command": "npm",
 			"args": ["run", "test:network"],
@@ -18,7 +18,7 @@
 			"problemMatcher": []
 		},
 		{
-			"label": "PressDock: Start app",
+			"label": "Brain Press: Start app",
 			"type": "shell",
 			"command": "npm",
 			"args": ["start"],
@@ -26,14 +26,14 @@
 			"problemMatcher": []
 		},
 		{
-			"label": "PressDock: Prepare Windows runtimes",
+			"label": "Brain Press: Prepare Windows runtimes",
 			"type": "shell",
 			"command": "npm",
 			"args": ["run", "prepare:win-runtime"],
 			"problemMatcher": []
 		},
 		{
-			"label": "PressDock: Build Windows installer",
+			"label": "Brain Press: Build Windows installer",
 			"type": "shell",
 			"command": "npm",
 			"args": ["run", "dist:win"],
@@ -41,7 +41,7 @@
 			"problemMatcher": []
 		},
 		{
-			"label": "PressDock: Smoke test packaged app",
+			"label": "Brain Press: Smoke test packaged app",
 			"type": "shell",
 			"command": "npm",
 			"args": ["run", "smoke:win"],

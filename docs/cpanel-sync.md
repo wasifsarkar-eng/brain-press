@@ -1,6 +1,6 @@
 # cPanel sync: design and multi-account strategy
 
-This document explains how PressDock pulls WordPress sites from cPanel accounts and pushes them back, and the strategies it uses for many sites across many accounts. The last section covers recommended next steps.
+This document explains how Brain Press pulls WordPress sites from cPanel accounts and pushes them back, and the strategies it uses for many sites across many accounts. The last section covers recommended next steps.
 
 ## The model
 
@@ -8,16 +8,16 @@ This document explains how PressDock pulls WordPress sites from cPanel accounts 
 cPanel account (host + username, SSH)
   └─ scanned folders: public_html, plus any addon-domain roots you list
        └─ project: public_html/project37   (WordPress detected, version, wp-config location)
-            └─ local site: workspace/project37/pressdock.json → remote { account, path, url, baseline, history }
+            └─ local site: workspace/project37/brainpress.json → remote { account, path, url, baseline, history }
 ```
 
 - **Account.** Server hostname, SSH port, cPanel username, sign-in method, folders to scan, and a pinned SSH host key. The password or key passphrase is encrypted with Windows credential protection. Nothing secret is stored in the account record.
-- **Project.** A folder found by scanning. PressDock only reads the project's `wp-config.php` and database when you pick it ("discover many, inspect one").
-- **Local site.** A pulled project. Its `pressdock.json` records the account host and username, the remote folder, the live URL, and a *baseline* (post, comment, and user counts at the last sync). It also keeps the last 20 pulls, pushes, and restores.
+- **Project.** A folder found by scanning. Brain Press only reads the project's `wp-config.php` and database when you pick it ("discover many, inspect one").
+- **Local site.** A pulled project. Its `brainpress.json` records the account host and username, the remote folder, the live URL, and a *baseline* (post, comment, and user counts at the last sync). It also keeps the last 20 pulls, pushes, and restores.
 
 ## Why SSH
 
-A pull needs a streamed archive of the files and a consistent dump of only one site's tables. A push needs a backup, an upload, and an atomic apply. cPanel's web API can list and edit files but cannot export a database, so PressDock uses SSH for everything:
+A pull needs a streamed archive of the files and a consistent dump of only one site's tables. A push needs a backup, an upload, and an atomic apply. cPanel's web API can list and edit files but cannot export a database, so Brain Press uses SSH for everything:
 
 | Step | Command on the server |
 | --- | --- |
@@ -25,7 +25,7 @@ A pull needs a streamed archive of the files and a consistent dump of only one s
 | Inspect | `cat wp-config.php`, then `mysql` queries using the site's own database login |
 | Pull files | `tar -czf -` streamed over the SSH channel, excluding caches, backups, and nested sites |
 | Pull database | `mysqldump` of the tables matching the site's prefix, gzipped, streamed |
-| Push | upload to `~/.pressdock/tmp`, verify SHA-256, back up what will change, `tar -xzf` and `mysql` import |
+| Push | upload to `~/.brainpress/tmp`, verify SHA-256, back up what will change, `tar -xzf` and `mysql` import |
 
 Scripts are sent on stdin to `sh -s`, so the database password never appears in a process list. It travels in `MYSQL_PWD` inside the script. The scripts deliberately skip `~/.my.cnf`, because cPanel writes the account's own MySQL password there and it would override the site's database user.
 
@@ -54,9 +54,9 @@ Scripts are sent on stdin to `sh -s`, so the database password never appears in 
 ### Data safety
 
 - **Table-prefix isolation.** Only tables starting with the site's `$table_prefix` are dumped, pushed, or backed up. Other sites or apps in a shared database are untouched, and the pull dialog says when the database is shared.
-- **Drift check before a database push.** PressDock compares the live post, comment, and user counts and last-modified dates with the baseline from your last sync. If the live site changed, pushing the database needs explicit acknowledgement. You can always push files only.
+- **Drift check before a database push.** Brain Press compares the live post, comment, and user counts and last-modified dates with the baseline from your last sync. If the live site changed, pushing the database needs explicit acknowledgement. You can always push files only.
 - **Backup, then apply.**
-  - **Server backup:** before a push, the server copy of every folder and table being replaced goes to `~/.pressdock/backups/<project>/<timestamp>/`. The last five are kept.
+  - **Server backup:** before a push, the server copy of every folder and table being replaced goes to `~/.brainpress/backups/<project>/<timestamp>/`. The last five are kept.
   - **Local copy:** the database backup is also downloaded to your computer.
   - **Restore:** Restore replays a backup and first backs up the current state.
 - **Integrity.** Uploads are checked by size and SHA-256 before anything on the server changes.
@@ -84,9 +84,9 @@ A local site identifies its account by host and username as well as by id. Copy 
 Listed roughly by value to someone running many client sites:
 
 1. **Staging and production links.** Let one local site link to two remotes: a staging folder, possibly on another account, and production. Push to staging first, then promote. The site record already keeps the account and path per link; it needs a list and a picker in the push dialog.
-2. **PressDock-generated SSH keys.** Generate an ed25519 key per account and show the public key to paste into cPanel's *SSH Access → Import Key → Authorize*. Or, with a cPanel API token, import it automatically. Stored passwords then become unnecessary.
+2. **Brain Press-generated SSH keys.** Generate an ed25519 key per account and show the public key to paste into cPanel's *SSH Access → Import Key → Authorize*. Or, with a cPanel API token, import it automatically. Stored passwords then become unnecessary.
 3. **Incremental pushes.** Record a manifest (path, size, hash) at pull time. Push only files that changed. Optionally remove files deleted locally, after showing the list.
-4. **Team locking.** Write `~/.pressdock/locks/<project>` during a push so two people can't push the same site at once.
+4. **Team locking.** Write `~/.brainpress/locks/<project>` during a push so two people can't push the same site at once.
 5. **Quota check.** Check free quota before a backup (`quota`, or the cPanel API `Quota::get_quota_info` with a token). Warn before a large backup fills the account.
 6. **Deeper drift detection.** Add WooCommerce's HPOS `wc_orders` table and form-plugin entry tables to the baseline, because order and form-submission tables change on the live site constantly.
 7. **Hosts without SSH.** Fallback: FTPS for files plus cPanel *Remote MySQL* (allow-list your IP, then use the bundled `mariadb-dump`). It is slower and needs more setup, so treat it as a second transport behind the same interface, not a replacement.

@@ -1,6 +1,6 @@
 # Third-Party Runtime Notices
 
-PressDock bundles the following third-party Windows x64 runtimes. Keep their original notices and documentation intact in the application resources. This file supplements those upstream files; it does not replace them.
+Brain Press bundles the following third-party Windows x64 runtimes. Keep their original notices and documentation intact in the application resources. This file supplements those upstream files; it does not replace them.
 
 | Component | Version | Upstream license | Preserved notice in build runtime | Source/release |
 | --- | --- | --- | --- | --- |
@@ -33,6 +33,6 @@ WordPress core is checked file-by-file against the official WordPress.org core c
 
 ## GPL source obligations
 
-MariaDB, Git for Windows, and WordPress include GPL-licensed components. The build keeps upstream license/third-party notices and the exact source release URLs above. Before publishing binary installers, PressDock distributors must provide the corresponding source code and any required installation/build scripts under the applicable GPL terms, or use another compliant source-offer mechanism. Do not treat this notice as legal advice; review each bundled component's full license and distribution terms for the exact release.
+MariaDB, Git for Windows, and WordPress include GPL-licensed components. The build keeps upstream license/third-party notices and the exact source release URLs above. Before publishing binary installers, Brain Press distributors must provide the corresponding source code and any required installation/build scripts under the applicable GPL terms, or use another compliant source-offer mechanism. Do not treat this notice as legal advice; review each bundled component's full license and distribution terms for the exact release.
 
-The MIT license in [LICENSE](LICENSE) applies to PressDock's own source only, not to bundled third-party runtimes.
+The MIT license in [LICENSE](LICENSE) applies to Brain Press's own source only, not to bundled third-party runtimes.

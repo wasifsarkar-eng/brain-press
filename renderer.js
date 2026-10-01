@@ -1,4 +1,4 @@
-const bridge = window.pressdock;
+const bridge = window.brainpress;
 const $ = (selector, root = document) => root.querySelector(selector);
 
 const ui = {
@@ -416,7 +416,7 @@ function setView(next) {
 function accountForm(account) {
   const isKey = account?.authType === 'key';
   return `
-    <p class="dialog-text">PressDock signs in over SSH with your cPanel username. Your password or key passphrase is encrypted with Windows credential protection on this computer.</p>
+    <p class="dialog-text">Brain Press signs in over SSH with your cPanel username. Your password or key passphrase is encrypted with Windows credential protection on this computer.</p>
     <div class="field-grid">
       <label class="field wide"><span>Name</span><input name="label" maxlength="60" placeholder="Main hosting" value="${escapeHtml(account?.label || '')}" /></label>
       <label class="field"><span>Server name</span><input name="host" required placeholder="server123.yourhost.com" value="${escapeHtml(account?.host || '')}" /></label>
@@ -469,7 +469,7 @@ async function confirmTrust(account, fingerprint) {
     kicker: 'VERIFY THE SERVER',
     title: 'Is this your server?',
     submitLabel: 'Trust this server',
-    body: `<p class="dialog-text">This is the first time PressDock connects to <strong>${escapeHtml(account.host)}</strong>. Check that the fingerprint below matches the one your host shows (in WHM, in your host's documentation, or from support). PressDock will refuse to connect if it ever changes.</p>
+    body: `<p class="dialog-text">This is the first time Brain Press connects to <strong>${escapeHtml(account.host)}</strong>. Check that the fingerprint below matches the one your host shows (in WHM, in your host's documentation, or from support). Brain Press will refuse to connect if it ever changes.</p>
       <code class="fingerprint">${escapeHtml(fingerprint)}</code>`
   });
 }
@@ -482,7 +482,7 @@ async function loadProjects(accountId) {
   try {
     let test = await bridge.testAccount(accountId);
     if (test.needsTrust) {
-      if (!await confirmTrust(account, test.fingerprint)) throw new Error('PressDock will not connect until you confirm the server fingerprint.');
+      if (!await confirmTrust(account, test.fingerprint)) throw new Error('Brain Press will not connect until you confirm the server fingerprint.');
       test = await bridge.trustAccount(accountId, test.fingerprint);
       await refreshState();
     }
@@ -501,7 +501,7 @@ async function removeAccount(account) {
     title: `Remove ${account.label}?`,
     danger: true,
     submitLabel: 'Remove account',
-    body: `<p class="dialog-text">PressDock forgets this account and its saved password. Nothing on the server changes.${linked ? ` ${linked} local site(s) stay on this computer and can be linked again by adding the account back.` : ''}</p>`
+    body: `<p class="dialog-text">Brain Press forgets this account and its saved password. Nothing on the server changes.${linked ? ` ${linked} local site(s) stay on this computer and can be linked again by adding the account back.` : ''}</p>`
   });
   if (!confirmed) return;
   applyState(await bridge.deleteAccount(account.id));
@@ -637,7 +637,7 @@ async function openRefreshDialog(site) {
     title: `Replace your local copy of ${site.name}?`,
     submitLabel: 'Refresh local copy',
     danger: true,
-    body: `<p class="dialog-text">PressDock downloads the current live site and replaces this local copy. Your local database is backed up first. Your local wp-config.php is kept.</p>
+    body: `<p class="dialog-text">Brain Press downloads the current live site and replaces this local copy. Your local database is backed up first. Your local wp-config.php is kept.</p>
       <label class="checkbox-row"><input name="includeFiles" type="checkbox" checked /><span><strong>Files too</strong><small>Untick to refresh only the database. Local file edits that are not on the server will be overwritten if ticked.</small></span></label>`,
     onSubmit: (form) => ({ includeFiles: new FormData(form).get('includeFiles') === 'on' })
   });
@@ -916,5 +916,8 @@ ui.detail.addEventListener('submit', async (event) => {
 });
 
 refreshState()
-  .then(() => setView(state.sites.length && !state.accounts.length ? 'sites' : 'accounts'))
+  .then(() => {
+    setView(state.sites.length && !state.accounts.length ? 'sites' : 'accounts');
+    if (state.migratedFrom) notify('PressDock is now Brain Press. Your accounts, sites, and backups were brought across.');
+  })
   .catch((error) => notify(error.message, true));

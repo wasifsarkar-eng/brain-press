@@ -14,8 +14,8 @@ function hostKeyFingerprint(key) {
 class HostKeyError extends Error {
   constructor(kind, fingerprint, expected) {
     super(kind === 'unknown'
-      ? `PressDock has not seen this server before. Its SSH fingerprint is ${fingerprint}.`
-      : `The server's SSH fingerprint changed from ${expected} to ${fingerprint}. PressDock stopped to protect your credentials. If your host changed servers, remove and re-add the account.`);
+      ? `Brain Press has not seen this server before. Its SSH fingerprint is ${fingerprint}.`
+      : `The server's SSH fingerprint changed from ${expected} to ${fingerprint}. Brain Press stopped to protect your credentials. If your host changed servers, remove and re-add the account.`);
     this.name = 'HostKeyError';
     this.kind = kind;
     this.fingerprint = fingerprint;
@@ -25,8 +25,8 @@ class HostKeyError extends Error {
 
 class RemoteCommandError extends Error {
   constructor(code, stderr) {
-    const reported = String(stderr || '').split(/\r?\n/).reverse().find((line) => line.startsWith('PRESSDOCK_ERROR:'));
-    const detail = reported ? reported.slice('PRESSDOCK_ERROR:'.length).trim() : String(stderr || '').trim().split(/\r?\n/).slice(-4).join('\n');
+    const reported = String(stderr || '').split(/\r?\n/).reverse().find((line) => line.startsWith('BRAINPRESS_ERROR:'));
+    const detail = reported ? reported.slice('BRAINPRESS_ERROR:'.length).trim() : String(stderr || '').trim().split(/\r?\n/).slice(-4).join('\n');
     super(detail || `The remote command exited with code ${code}.`);
     this.name = 'RemoteCommandError';
     this.code = code;

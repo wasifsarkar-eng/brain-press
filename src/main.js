@@ -5,8 +5,32 @@ const { RuntimeManager } = require('./runtime/runtime-manager');
 const { SiteManager, localSiteUrl } = require('./runtime/site-manager');
 const { buildAccount, publicAccount } = require('./remote/accounts');
 const { SyncManager } = require('./remote/sync-manager');
+const { STATE_FILE, legacyUserDataCandidates, migrateLegacyUserData } = require('./legacy-migration');
 
-const stateFile = () => path.join(app.getPath('userData'), 'pressdock.json');
+// Runs before Electron is ready, so the copied Chromium "Local State" (which
+// holds the key for saved passwords) is the one Brain Press opens.
+const migration = (() => {
+  // Test runs and the packaged smoke test pass their own profile folder.
+  if (app.commandLine.hasSwitch('user-data-dir')) return { status: 'none' };
+  try {
+    return migrateLegacyUserData({
+      legacyPaths: legacyUserDataCandidates(app.getPath('appData')),
+      targetPath: app.getPath('userData')
+    });
+  } catch (error) {
+    return { status: 'failed', error };
+  }
+})();
+const migrationBlocked = migration.status === 'in-use' || migration.status === 'failed';
+if (migrationBlocked) {
+  dialog.showErrorBox('Brain Press could not move your PressDock data',
+    migration.status === 'in-use'
+      ? 'PressDock, or a database it started, is still running. Close PressDock (check the system tray and Task Manager), then start Brain Press again. Nothing has been changed.'
+      : `Copying ${migration.from || 'the PressDock folder'} failed: ${migration.error.message}\n\nYour PressDock data is untouched. Free some disk space or close programs using it, then start Brain Press again.`);
+  app.exit(1);
+}
+
+const stateFile = () => path.join(app.getPath('userData'), STATE_FILE);
 let state = { workspacePath: '', sites: [], accounts: [] };
 let runtimeManager;
 let siteManager;
@@ -28,7 +52,7 @@ function loadState() {
   } catch {
     // A missing or unreadable state file starts with a fresh local workspace.
   }
-  if (!state.workspacePath) state.workspacePath = path.join(app.getPath('documents'), 'PressDock');
+  if (!state.workspacePath) state.workspacePath = path.join(app.getPath('documents'), 'Brain Press');
   if (!Array.isArray(state.accounts)) state.accounts = [];
   fs.mkdirSync(state.workspacePath, { recursive: true });
 }
@@ -53,7 +77,7 @@ function createWindow() {
     minWidth: 1024,
     minHeight: 700,
     backgroundColor: '#f4f6f3',
-    title: 'PressDock',
+    title: 'Brain Press',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -65,7 +89,7 @@ function createWindow() {
 }
 
 function sendProgress(operation, event) {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('pressdock:progress', { operation, ...event });
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('brainpress:progress', { operation, ...event });
 }
 
 function requireSite(siteId) {
@@ -98,6 +122,7 @@ async function publicState() {
     workspacePath: state.workspacePath,
     sites: state.sites.map((site) => siteManager.toPublicSite(site)),
     accounts: state.accounts.map(publicAccount),
+    migratedFrom: migration.status === 'migrated' ? migration.from : null,
     runtime
   };
 }
@@ -313,7 +338,7 @@ function registerHandlers() {
   ipcMain.handle('site:git-pull', async (_event, siteId) => runtimeManager.git.pull(requireSite(siteId).folderPath));
 }
 
-app.whenReady().then(() => {
+if (!migrationBlocked) app.whenReady().then(() => {
   loadState();
   runtimeManager = new RuntimeManager({
     userDataPath: app.getPath('userData'),

@@ -1,6 +1,6 @@
 const { Transform } = require('node:stream');
 
-// Makes a dump from PressDock's local MariaDB 11.8 importable by the MySQL 5.7/8
+// Makes a dump from Brain Press's local MariaDB 11.8 importable by the MySQL 5.7/8
 // or older MariaDB servers found on cPanel hosts:
 //  - drops MariaDB's "/*M!999999\- enable the sandbox mode */" first line,
 //    which the MySQL client rejects;

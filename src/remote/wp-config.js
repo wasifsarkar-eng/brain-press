@@ -50,13 +50,13 @@ function parseWpConfig(content) {
     const entry = readDefine(text, name);
     if (!entry.found) throw new Error(`wp-config.php does not define ${name}.`);
     if (typeof entry.value !== 'string') {
-      throw new Error(`wp-config.php computes ${name} instead of setting it directly, so PressDock cannot read it safely.`);
+      throw new Error(`wp-config.php computes ${name} instead of setting it directly, so Brain Press cannot read it safely.`);
     }
     required[name] = entry.value;
   }
   const hostEntry = readDefine(text, 'DB_HOST');
   if (hostEntry.found && typeof hostEntry.value !== 'string') {
-    throw new Error('wp-config.php computes DB_HOST instead of setting it directly, so PressDock cannot read it safely.');
+    throw new Error('wp-config.php computes DB_HOST instead of setting it directly, so Brain Press cannot read it safely.');
   }
   const prefixMatch = text.match(/\$table_prefix\s*=\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\s*;/);
   const tablePrefix = prefixMatch ? phpLiteral(prefixMatch[1]) : null;
@@ -110,7 +110,7 @@ function adaptWpConfigForLocal(content, { database, user, password, host, port, 
   if (DEFINE_PATTERN('COOKIE_DOMAIN').test(text)) text = replaceOrCollect(text, 'COOKIE_DOMAIN', false, []);
   if (!missing.length) return text;
 
-  const block = `/* PressDock local settings */\n${missing.join('\n')}\n`;
+  const block = `/* Brain Press local settings */\n${missing.join('\n')}\n`;
   const markers = [/\/\*\s*That's all, stop editing!/i, /require_once\s*\(?\s*ABSPATH\s*\.\s*['"]wp-settings\.php['"]/];
   for (const marker of markers) {
     const match = text.match(marker);

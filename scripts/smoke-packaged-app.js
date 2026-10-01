@@ -14,16 +14,16 @@ const relativeOutput = path.relative(projectRoot, outputPath);
 if (!relativeOutput || relativeOutput.startsWith('..') || path.isAbsolute(relativeOutput)) {
   throw new Error('Smoke-test build directory must be inside the project.');
 }
-const appPath = path.join(outputPath, 'win-unpacked', 'PressDock.exe');
+const appPath = path.join(outputPath, 'win-unpacked', 'Brain Press.exe');
 
 async function main() {
   if (process.platform !== 'win32') throw new Error('The packaged-app smoke test is Windows-only.');
   if (!fs.existsSync(appPath)) throw new Error('Build the Windows package before running this smoke test.');
 
-  const userDataPath = path.join(os.tmpdir(), `pressdock-smoke-${crypto.randomBytes(6).toString('hex')}`);
+  const userDataPath = path.join(os.tmpdir(), `brainpress-smoke-${crypto.randomBytes(6).toString('hex')}`);
   fs.mkdirSync(userDataPath, { recursive: true });
   // Editors built on Electron (such as VS Code) export ELECTRON_RUN_AS_NODE to
-  // their terminals, which would start PressDock as plain Node instead of the app.
+  // their terminals, which would start Brain Press as plain Node instead of the app.
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawn(appPath, [`--user-data-dir=${userDataPath}`, '--disable-gpu'], {
@@ -46,10 +46,10 @@ async function main() {
       });
       child.once('exit', (code) => {
         clearTimeout(timer);
-        reject(new Error(`PressDock exited during startup with code ${code}. ${output}`));
+        reject(new Error(`Brain Press exited during startup with code ${code}. ${output}`));
       });
     });
-    console.log('Packaged PressDock stayed running through desktop startup.');
+    console.log('Packaged Brain Press stayed running through desktop startup.');
   } finally {
     if (child.exitCode === null && child.pid) {
       try {

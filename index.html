@@ -5,15 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#f4f6f3" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'" />
-    <title>PressDock | cPanel WordPress</title>
+    <title>Brain Press</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <div class="app-shell">
       <aside class="sidebar">
-        <a class="brand" href="#" aria-label="PressDock home">
+        <a class="brand" href="#" aria-label="Brain Press home">
           <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
-          <span class="brand-name">pressdock<span class="brand-period">.</span></span>
+          <span class="brand-name">brain press<span class="brand-period">.</span></span>
         </a>
         <div class="workspace-label">WORKSPACE</div>
         <button class="nav-item" data-view="accounts" type="button"><span class="nav-glyph" aria-hidden="true">◌</span>cPanel accounts<span class="nav-count" id="nav-account-count">0</span></button>
@@ -23,7 +23,7 @@
         <button class="nav-item" id="choose-workspace" type="button"><span class="nav-glyph" aria-hidden="true">⌘</span>Local folder</button>
         <div class="sidebar-footer">
           <div class="local-mark"><span class="local-dot"></span><span><strong>Pull · edit · push</strong><small>Backups before every push</small></span></div>
-          <span class="version-tag">v0.2.0</span>
+          <span class="version-tag">v0.6.3</span>
         </div>
       </aside>
 
@@ -52,7 +52,7 @@
                 <div id="accounts-list" class="accounts-list"></div>
                 <div id="accounts-empty" class="empty-state compact">
                   <h3>Connect your first cPanel account.</h3>
-                  <p>PressDock connects over SSH with your cPanel username. Enable SSH access in cPanel first if your host requires it.</p>
+                  <p>Brain Press connects over SSH with your cPanel username. Enable SSH access in cPanel first if your host requires it.</p>
                 </div>
               </section>
               <section class="projects-panel" id="projects-panel" aria-live="polite"></section>
@@ -88,7 +88,7 @@
                 <div id="empty-state" class="empty-state">
                   <div class="empty-art" aria-hidden="true"><div class="art-window"><i></i><i></i><i></i><b>W</b></div><span class="art-plus">+</span></div>
                   <h3>Pull a site to get started.</h3>
-                  <p>Pick a WordPress project from one of your cPanel accounts. PressDock copies its files and database here so you can work on it safely.</p>
+                  <p>Pick a WordPress project from one of your cPanel accounts. Brain Press copies its files and database here so you can work on it safely.</p>
                   <button class="button button-primary" id="empty-pull" type="button">Browse cPanel projects</button>
                 </div>
               </section>
@@ -96,7 +96,7 @@
             </div>
           </section>
 
-          <footer class="page-footer"><span>Made for work that stays yours.</span><span><span class="footer-dot"></span> OPEN SOURCE <span class="footer-separator">·</span> BACKUP BEFORE EVERY PUSH</span></footer>
+          <footer class="page-footer"><span>Made for work that stays yours.</span><span class="footer-credit">Brain Press by Muhammad Wasif</span></footer>
         </div>
       </main>
     </div>
@@ -122,7 +122,7 @@
         <div class="progress-track" role="progressbar" aria-label="Operation in progress"><span></span></div>
         <p id="progress-message">Starting…</p>
         <ol id="progress-log" class="progress-log"></ol>
-        <p class="progress-note">Keep PressDock open until this finishes.</p>
+        <p class="progress-note">Keep Brain Press open until this finishes.</p>
       </div>
     </dialog>
 

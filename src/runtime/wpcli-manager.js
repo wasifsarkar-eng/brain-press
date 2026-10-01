@@ -5,7 +5,7 @@ const { promisify } = require('node:util');
 
 const execFileAsync = promisify(execFile);
 
-// Runs the bundled, checksum-verified WP-CLI with PressDock's bundled PHP.
+// Runs the bundled, checksum-verified WP-CLI with Brain Press's bundled PHP.
 // It is used locally only: rewriting URLs in a pulled database and preparing
 // the database that is pushed back to cPanel. The server never needs WP-CLI.
 class WPCLIManager {
@@ -22,7 +22,7 @@ class WPCLIManager {
   }
 
   async run(sitePath, args, { env = {}, timeout = 30 * 60 * 1000 } = {}) {
-    if (!this.available) throw new Error('The bundled WP-CLI runtime is missing. Reinstall or repair PressDock.');
+    if (!this.available) throw new Error('The bundled WP-CLI runtime is missing. Reinstall or repair Brain Press.');
     fs.mkdirSync(this.cachePath, { recursive: true });
     try {
       const result = await execFileAsync(this.phpExecutable, [

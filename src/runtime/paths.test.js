@@ -7,7 +7,7 @@ test('runtime and database storage are rooted in per-user app data', () => {
   const userDataPath = path.resolve('test-data', 'electron');
   const paths = resolveRuntimePaths(userDataPath);
 
-  assert.equal(paths.root, path.join(userDataPath, 'PressDock'));
+  assert.equal(paths.root, path.join(userDataPath, 'BrainPress'));
   assert.equal(paths.php, path.join(paths.root, 'runtime', 'php'));
   assert.equal(paths.mariadb, path.join(paths.root, 'runtime', 'mariadb'));
   assert.equal(paths.database, path.join(paths.root, 'data', 'mariadb'));

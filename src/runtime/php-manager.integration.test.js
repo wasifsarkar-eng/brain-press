@@ -12,7 +12,7 @@ const runtimeRoot = path.resolve(__dirname, '../../build/runtime/php');
 const runtimeAvailable = fs.existsSync(path.join(runtimeRoot, 'php.exe'));
 
 test('bundled PHP validates WordPress extensions and serves a local site', { skip: !runtimeAvailable && 'Windows PHP bundle has not been staged.' }, async (context) => {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'PressDock PHP integration '));
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'Brain Press PHP integration '));
   context.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
   const phpIniPath = path.join(tempRoot, 'php.ini');
   const extensionPath = path.join(runtimeRoot, 'ext');
@@ -23,7 +23,7 @@ test('bundled PHP validates WordPress extensions and serves a local site', { ski
   }));
   const documentRoot = path.join(tempRoot, 'site with spaces');
   fs.mkdirSync(documentRoot);
-  fs.writeFileSync(path.join(documentRoot, 'index.php'), '<?php header("Content-Type: text/plain"); echo "PressDock PHP works";');
+  fs.writeFileSync(path.join(documentRoot, 'index.php'), '<?php header("Content-Type: text/plain"); echo "Brain Press PHP works";');
 
   const manager = new PhpManager({
     phpRoot: runtimeRoot,
@@ -57,7 +57,7 @@ test('bundled PHP validates WordPress extensions and serves a local site', { ski
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
-    assert.equal(responseText, 'PressDock PHP works');
+    assert.equal(responseText, 'Brain Press PHP works');
   } finally {
     await manager.stopSite('integration');
   }

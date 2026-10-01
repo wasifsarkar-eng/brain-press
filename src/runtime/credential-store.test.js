@@ -15,7 +15,7 @@ function makeSafeStorage() {
 }
 
 test('credential store encrypts to disk and decrypts on retrieval', (context) => {
-  const filePath = path.join(os.tmpdir(), `pressdock-secrets-${crypto.randomUUID()}`, 'credentials.json');
+  const filePath = path.join(os.tmpdir(), `brainpress-secrets-${crypto.randomUUID()}`, 'credentials.json');
   context.after(() => fs.rmSync(path.dirname(filePath), { recursive: true, force: true }));
   const store = new CredentialStore({ safeStorage: makeSafeStorage(), filePath });
 
@@ -25,6 +25,6 @@ test('credential store encrypts to disk and decrypts on retrieval', (context) =>
 });
 
 test('credential store refuses to persist plaintext if encryption is unavailable', () => {
-  const store = new CredentialStore({ safeStorage: { isEncryptionAvailable: () => false }, filePath: path.join(os.tmpdir(), 'unused-pressdock-secrets.json') });
+  const store = new CredentialStore({ safeStorage: { isEncryptionAvailable: () => false }, filePath: path.join(os.tmpdir(), 'unused-brainpress-secrets.json') });
   assert.throws(() => store.set('db-site-one', 'password'), /will not store database passwords in plaintext/);
 });

@@ -1,6 +1,6 @@
-# PressDock
+# Brain Press
 
-PressDock is an open-source Windows desktop app for working on WordPress sites that live on cPanel hosting. Connect one or more cPanel accounts, browse the WordPress projects in `public_html`, pull one to your computer with its database, change it locally, and push it back. The server is backed up before every push.
+Brain Press is an open-source Windows desktop app for working on WordPress sites that live on cPanel hosting. Connect one or more cPanel accounts, browse the WordPress projects in `public_html`, pull one to your computer with its database, change it locally, and push it back. The server is backed up before every push.
 
 ```text
 cPanel account                      This computer
@@ -13,23 +13,23 @@ Everything a site needs locally is bundled: PHP 8.4, MariaDB 11.8, WordPress cor
 
 ## What you need on the hosting side
 
-- **SSH access for the cPanel account.** PressDock signs in with the cPanel username over SSH, using the account password or an SSH key. Many hosts enable SSH on request; some use a port other than 22.
+- **SSH access for the cPanel account.** Brain Press signs in with the cPanel username over SSH, using the account password or an SSH key. Many hosts enable SSH on request; some use a port other than 22.
 - Standard cPanel tools: `sh`, `tar`, `gzip`, `mysql`, and `mysqldump`. These are present on cPanel servers.
-- WP-CLI is **not** needed on the server. PressDock runs its own copy locally.
+- WP-CLI is **not** needed on the server. Brain Press runs its own copy locally.
 
 ## Workflow
 
-1. **Add a cPanel account**: a name, the server hostname, SSH port, cPanel username, and a password or SSH key. The first connection shows the server's SSH fingerprint; confirm it once. PressDock refuses to connect if it ever changes.
-2. **Browse projects.** PressDock lists every folder in `public_html` (and any extra folders you add, such as addon-domain roots) and marks which ones are WordPress sites. The whole account is scanned with one SSH command; nothing is inspected until you pick a site.
-3. **Pull a project.** PressDock reads that site's `wp-config.php` on the server, then downloads:
+1. **Add a cPanel account**: a name, the server hostname, SSH port, cPanel username, and a password or SSH key. The first connection shows the server's SSH fingerprint; confirm it once. Brain Press refuses to connect if it ever changes.
+2. **Browse projects.** Brain Press lists every folder in `public_html` (and any extra folders you add, such as addon-domain roots) and marks which ones are WordPress sites. The whole account is scanned with one SSH command; nothing is inspected until you pick a site.
+3. **Pull a project.** Brain Press reads that site's `wp-config.php` on the server, then downloads:
    - the files, except caches, backups, logs, and any other WordPress sites nested inside the folder
    - only that site's database tables (by table prefix), even if the database is shared.
 
    It creates a local database, points a copy of `wp-config.php` at it, and rewrites the live URL to `http://localhost:<port>` everywhere, including serialized PHP data and JSON-escaped block markup.
 4. **Work locally.** Start the site, edit files in the workspace folder, and log in at `/wp-admin/`.
-5. **Push it back.** Choose what to push: database, themes, plugins, uploads, or core files. PressDock then:
+5. **Push it back.** Choose what to push: database, themes, plugins, uploads, or core files. Brain Press then:
    - checks whether the live site changed since your last sync (posts, orders, comments, or users) and makes you acknowledge that before it overwrites the live database
-   - backs up exactly what it will overwrite into `~/.pressdock/backups/` on the server, and keeps a local copy of the database backup
+   - backs up exactly what it will overwrite into `~/.brainpress/backups/` on the server, and keeps a local copy of the database backup
    - uploads the changes, verifies them by size and SHA-256, applies them, and checks the site URL afterwards.
 6. **Undo if needed.** Every push is listed in the site's history with a **Restore** button. Restore puts the server back as it was, after backing up the current state first.
 
@@ -44,7 +44,7 @@ Everything a site needs locally is bundled: PHP 8.4, MariaDB 11.8, WordPress cor
 
 ## Multiple cPanel accounts
 
-Add as many accounts as you have. Each keeps its own credentials, trusted host key, and list of folders to scan. PressDock holds one SSH connection per account: work on the same account runs one step at a time, because shared hosts limit processes per account, while different accounts run in parallel. Each local site remembers which account and folder it came from. See [docs/cpanel-sync.md](docs/cpanel-sync.md) for the full model and the strategies behind it.
+Add as many accounts as you have. Each keeps its own credentials, trusted host key, and list of folders to scan. Brain Press holds one SSH connection per account: work on the same account runs one step at a time, because shared hosts limit processes per account, while different accounts run in parallel. Each local site remembers which account and folder it came from. See [docs/cpanel-sync.md](docs/cpanel-sync.md) for the full model and the strategies behind it.
 
 ## Local sites and database tools
 
@@ -52,7 +52,7 @@ Add as many accounts as you have. Each keeps its own credentials, trusted host k
 - **Export / Import** a site's local database as `.sql` or `.sql.gz`. An import backs up the current database first.
 - **Delete** moves the site folder to the Recycle Bin and removes its local database, database user, and saved secrets.
 
-Each site keeps its own port, and ports of stopped sites are never given to new sites. If PressDock crashes, its PHP and MariaDB servers can keep running. On the next start PressDock reclaims them, but only when it can prove they are its own:
+Each site keeps its own port, and ports of stopped sites are never given to new sites. If Brain Press crashes, its PHP and MariaDB servers can keep running. On the next start Brain Press reclaims them, but only when it can prove they are its own:
 
 - **PHP:** the server must answer the site's secret health token, and its recorded PID must be `php.exe`.
 - **MariaDB:** the server must accept this installation's random root password.
@@ -61,22 +61,31 @@ Any other process holding the port is reported, never stopped.
 
 ## Git (optional add-on)
 
-Git is not needed for anything above. To version a site's files, open the site, expand **Git**, and choose **Enable Git for this site**. PressDock uses its bundled MinGit, adds a `.gitignore` that excludes `wp-config.php` and uploads, and supports commit, push, and pull to a remote you choose. Remote authentication uses Git Credential Manager or SSH keys.
+Git is not needed for anything above. To version a site's files, open the site, expand **Git**, and choose **Enable Git for this site**. Brain Press uses its bundled MinGit, adds a `.gitignore` that excludes `wp-config.php` and uploads, and supports commit, push, and pull to a remote you choose. Remote authentication uses Git Credential Manager or SSH keys.
 
 ## Where things are stored
 
 ```text
 Your workspace folder (any folder; it can be in OneDrive or Google Drive)
-  project1/            site files + pressdock.json (no passwords)
+  project1/            site files + brainpress.json (no passwords)
 
-%APPDATA%\PressDock\PressDock\  (per-user app data)
+%APPDATA%\Brain Press\BrainPress\  (per-user app data)
   data/mariadb/        local databases; keep out of cloud-synced folders
   data/config/         encrypted credentials, php.ini, runtime settings
   data/logs/           runtime and per-site PHP logs
   backups/<site id>/   database backups taken at pulls, refreshes, imports, and pushes
 ```
 
-cPanel accounts are saved in `%APPDATA%\PressDock\pressdock.json`, without secrets. On each cPanel account, PressDock only writes to `~/.pressdock/` (mode 700): short-lived uploads in `tmp/`, and the last five push backups per project in `backups/`.
+cPanel accounts are saved in `%APPDATA%\Brain Press\brainpress.json`, without secrets. On each cPanel account, Brain Press only writes to `~/.brainpress/` (mode 700): short-lived uploads in `tmp/`, and the last five push backups per project in `backups/`.
+
+### Upgrading from PressDock
+
+Brain Press was called PressDock up to version 0.2.0. On its first start, Brain Press copies `%APPDATA%\PressDock` to `%APPDATA%\Brain Press`: accounts, saved passwords, local databases, and backups. PressDock must be closed first; if it is still running, Brain Press says so and changes nothing. The PressDock folder is left in place with a note, and can be deleted once Brain Press shows your accounts and sites.
+
+- Each site's `pressdock.json` is renamed to `brainpress.json` the first time Brain Press reads it.
+- Existing local databases keep their `pressdock_…` names.
+- On the server, new backups go to `~/.brainpress/`. Backups that PressDock made in `~/.pressdock/` stay listed in each site's history and can still be restored.
+- The installer installs Brain Press next to PressDock. Uninstall PressDock from Windows Settings when you no longer need it.
 
 Passwords and key passphrases are encrypted with Windows credential protection (Electron `safeStorage`). A live site's database password is read from its `wp-config.php` on the server when needed and is never saved on your computer.
 
@@ -113,4 +122,4 @@ npm run smoke:win             # launches the packaged app to check it starts
 
 ## Licensing
 
-PressDock's own source is MIT-licensed; see [LICENSE](LICENSE). Bundled runtimes and dependencies keep their own licenses; see [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). MariaDB, Git for Windows, and WordPress are GPL-licensed. Before you publish installers, check your obligation to offer their source code. This is not legal advice.
+Brain Press's own source is MIT-licensed; see [LICENSE](LICENSE). Bundled runtimes and dependencies keep their own licenses; see [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). MariaDB, Git for Windows, and WordPress are GPL-licensed. Before you publish installers, check your obligation to offer their source code. This is not legal advice.

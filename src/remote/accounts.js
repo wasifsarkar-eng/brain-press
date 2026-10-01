@@ -66,7 +66,7 @@ function findAccountForLink(accounts, link) {
 function assertPathInAccount(account, remotePath) {
   const normalized = normalizeRemotePath(remotePath);
   const allowed = account.webRoots.some((root) => normalized === root || normalized.startsWith(`${root}/`));
-  if (!allowed) throw new Error(`${normalized} is outside the folders PressDock scans for this account (${account.webRoots.join(', ')}).`);
+  if (!allowed) throw new Error(`${normalized} is outside the folders Brain Press scans for this account (${account.webRoots.join(', ')}).`);
   return normalized;
 }
 

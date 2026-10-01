@@ -44,10 +44,10 @@ test('database hosts parse ports, sockets, and IPv6', () => {
 
 test('a pulled wp-config points at the local database and keeps custom settings', () => {
   const local = adaptWpConfigForLocal(HOST_CONFIG, {
-    database: 'pressdock_site_1', user: 'pressdock_site_1', password: "l0cal'pw", host: '127.0.0.1', port: 3310, url: 'http://localhost:8012'
+    database: 'brainpress_site_1', user: 'brainpress_site_1', password: "l0cal'pw", host: '127.0.0.1', port: 3310, url: 'http://localhost:8012'
   });
   const parsed = parseWpConfig(local);
-  assert.equal(parsed.database, 'pressdock_site_1');
+  assert.equal(parsed.database, 'brainpress_site_1');
   assert.equal(parsed.password, "l0cal'pw");
   assert.equal(parsed.dbHost, '127.0.0.1:3310');
   assert.equal(parsed.tablePrefix, 'wpab_');

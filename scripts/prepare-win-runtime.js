@@ -38,7 +38,7 @@ const runtimes = [
 function download(url, destination, redirects = 0) {
   if (redirects > 5) return Promise.reject(new Error(`Too many redirects while downloading ${url}`));
   return new Promise((resolve, reject) => {
-    const request = https.get(url, { headers: { 'User-Agent': 'PressDock-runtime-builder' } }, (response) => {
+    const request = https.get(url, { headers: { 'User-Agent': 'BrainPress-runtime-builder' } }, (response) => {
       if ([301, 302, 303, 307, 308].includes(response.statusCode) && response.headers.location) {
         response.resume();
         resolve(download(new URL(response.headers.location, url).toString(), destination, redirects + 1));

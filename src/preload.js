@@ -1,6 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('pressdock', {
+contextBridge.exposeInMainWorld('brainpress', {
   getState: () => ipcRenderer.invoke('app:get-state'),
   chooseWorkspace: () => ipcRenderer.invoke('workspace:choose'),
 
@@ -31,8 +31,8 @@ contextBridge.exposeInMainWorld('pressdock', {
   restoreBackup: (id, backupId, confirmation) => ipcRenderer.invoke('site:restore', id, backupId, confirmation),
   onProgress: (listener) => {
     const handler = (_event, payload) => listener(payload);
-    ipcRenderer.on('pressdock:progress', handler);
-    return () => ipcRenderer.removeListener('pressdock:progress', handler);
+    ipcRenderer.on('brainpress:progress', handler);
+    return () => ipcRenderer.removeListener('brainpress:progress', handler);
   },
 
   enableGit: (id) => ipcRenderer.invoke('site:git-enable', id),

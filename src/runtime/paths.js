@@ -5,7 +5,7 @@ function resolveRuntimePaths(userDataPath) {
     throw new TypeError('A user data directory is required.');
   }
 
-  const root = path.join(path.resolve(userDataPath), 'PressDock');
+  const root = path.join(path.resolve(userDataPath), 'BrainPress');
   const runtime = path.join(root, 'runtime');
   const data = path.join(root, 'data');
 

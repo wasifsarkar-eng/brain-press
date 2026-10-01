@@ -1,7 +1,7 @@
 const { shellQuote: q } = require('./shell');
 
 // Every script runs through `sh -s` from the account's home directory and
-// keeps its scratch files and backups in ~/.pressdock (created mode 700).
+// keeps its scratch files and backups in ~/.brainpress (created mode 700).
 
 const PULL_EXCLUDES = [
   'error_log',
@@ -19,7 +19,7 @@ const PULL_EXCLUDES = [
 ];
 
 function fail(message, code) {
-  return `{ echo ${q(`PRESSDOCK_ERROR: ${message}`)} >&2; exit ${code}; }`;
+  return `{ echo ${q(`BRAINPRESS_ERROR: ${message}`)} >&2; exit ${code}; }`;
 }
 
 function prelude() {
@@ -27,9 +27,9 @@ function prelude() {
     'set -u',
     `cd "$HOME" || ${fail('The home directory is not accessible.', 90)}`,
     'umask 077',
-    `mkdir -p .pressdock/tmp .pressdock/backups || ${fail('Could not create the .pressdock folder in the home directory. The disk quota may be full.', 90)}`,
+    `mkdir -p .brainpress/tmp .brainpress/backups || ${fail('Could not create the .brainpress folder in the home directory. The disk quota may be full.', 90)}`,
     'if command -v nice >/dev/null 2>&1; then PD_NICE="nice -n 10"; else PD_NICE=""; fi',
-    `PD_STATUS=$(mktemp .pressdock/tmp/status.XXXXXX) || ${fail('Could not create a temporary file in ~/.pressdock.', 90)}`,
+    `PD_STATUS=$(mktemp .brainpress/tmp/status.XXXXXX) || ${fail('Could not create a temporary file in ~/.brainpress.', 90)}`,
     'trap \'rm -f "$PD_STATUS"\' EXIT'
   ].join('\n');
 }
@@ -56,7 +56,7 @@ function databaseFunctions(db) {
     `pd_sql() { "$PD_CLIENT" "$PD_DEFAULTS" ${connectionArgs} --default-character-set=utf8mb4 "$@"; }`,
     `pd_dump() { $PD_NICE "$PD_DUMP" "$PD_DEFAULTS" ${connectionArgs} --default-character-set=utf8mb4 $PD_GTID "$@"; }`,
     'pd_q() { pd_sql --batch --skip-column-names -e "$1" "$PD_DB"; }',
-    `if ! pd_err=$(pd_q 'SELECT 1' 2>&1 >/dev/null); then printf 'PRESSDOCK_ERROR: The site database rejected the login in wp-config.php (%s)\\n' "$(printf '%s' "$pd_err" | tr '\\n' ' ')" >&2; exit 66; fi`
+    `if ! pd_err=$(pd_q 'SELECT 1' 2>&1 >/dev/null); then printf 'BRAINPRESS_ERROR: The site database rejected the login in wp-config.php (%s)\\n' "$(printf '%s' "$pd_err" | tr '\\n' ' ')" >&2; exit 66; fi`
   ].join('\n');
 }
 
@@ -211,13 +211,13 @@ function applyScript({ sitePath, backupDir, paths, filesArchive, databaseFile, d
   if (filesArchive) {
     lines.push(
       // Web servers must be able to read pushed files, so extract with 022, not 077.
-      `(umask 022 && cd "$PD_SITE" && tar -xzf "$HOME/"${q(filesArchive)}) || ${fail('Extracting the files failed part-way. Restore the backup from PressDock.', 76)}`,
+      `(umask 022 && cd "$PD_SITE" && tar -xzf "$HOME/"${q(filesArchive)}) || ${fail('Extracting the files failed part-way. Restore the backup from Brain Press.', 76)}`,
       "printf 'FILES\\tapplied\\n'"
     );
   }
   if (databaseFile) {
     lines.push(
-      `gzip -dc ${q(databaseFile)} | pd_sql "$PD_DB" || ${fail('Importing the database failed part-way. Restore the backup from PressDock.', 77)}`,
+      `gzip -dc ${q(databaseFile)} | pd_sql "$PD_DB" || ${fail('Importing the database failed part-way. Restore the backup from Brain Press.', 77)}`,
       `printf 'SITEURL\\t%s\\n' "$(pd_q ${q(`SELECT option_value FROM \`${prefix}options\` WHERE option_name = 'siteurl'`)})"`,
       "printf 'DATABASE\\tapplied\\n'"
     );

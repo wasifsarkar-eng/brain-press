@@ -13,7 +13,7 @@ test('bundled Git initializes, commits, reports status, and configures a remote 
   skip: !runtimeAvailable && 'Verified MinGit bundle has not been staged.',
   timeout: 30000
 }, async (context) => {
-  const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'PressDock Git integration '));
+  const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'Brain Press Git integration '));
   context.after(() => fs.rmSync(folderPath, { recursive: true, force: true }));
   const git = new GitManager({ gitRoot });
 
@@ -24,7 +24,7 @@ test('bundled Git initializes, commits, reports status, and configures a remote 
   assert.match(await git.status(folderPath), /README\.md/);
   const status = await git.commit(folderPath, `Initial ${crypto.randomUUID()}`);
   assert.match(status, /## No commits yet|## master|## main/);
-  await git.connectRemote(folderPath, 'https://github.com/example/pressdock-test.git');
+  await git.connectRemote(folderPath, 'https://github.com/example/brainpress-test.git');
   const remote = await git.run(['remote', 'get-url', 'origin'], folderPath);
-  assert.equal(remote, 'https://github.com/example/pressdock-test.git');
+  assert.equal(remote, 'https://github.com/example/brainpress-test.git');
 });

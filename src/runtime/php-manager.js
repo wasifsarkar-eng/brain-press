@@ -26,7 +26,7 @@ class PhpManager {
 
   async validatePhpRuntime() {
     if (!fs.existsSync(this.phpExecutable)) {
-      return { valid: false, version: null, extensions: {}, error: 'PressDock PHP runtime is missing.' };
+      return { valid: false, version: null, extensions: {}, error: 'Brain Press PHP runtime is missing.' };
     }
 
     try {
@@ -49,9 +49,9 @@ class PhpManager {
         version,
         extensions,
         error: !supportedVersion
-          ? `PressDock requires PHP 8.3 or newer; found ${version || 'an unknown version'}.`
+          ? `Brain Press requires PHP 8.3 or newer; found ${version || 'an unknown version'}.`
           : missing.length
-            ? `PressDock PHP is missing required extensions: ${missing.join(', ')}.`
+            ? `Brain Press PHP is missing required extensions: ${missing.join(', ')}.`
             : null
       };
     } catch (error) {
@@ -59,7 +59,7 @@ class PhpManager {
         valid: false,
         version: null,
         extensions: Object.fromEntries(REQUIRED_EXTENSIONS.map((name) => [name, false])),
-        error: `PressDock PHP could not be started: ${error.message}`
+        error: `Brain Press PHP could not be started: ${error.message}`
       };
     }
   }

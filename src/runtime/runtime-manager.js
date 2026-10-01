@@ -51,7 +51,7 @@ class RuntimeManager {
   async initialize() {
     if (this.initialized) return this;
     for (const directory of Object.values(this.paths)) fs.mkdirSync(directory, { recursive: true });
-    const logger = createLogger(path.join(this.paths.logs, 'pressdock.log'), 'runtime');
+    const logger = createLogger(path.join(this.paths.logs, 'brainpress.log'), 'runtime');
     const credentialStore = new CredentialStore({
       safeStorage: this.safeStorage,
       filePath: path.join(this.paths.config, 'credentials.json')
@@ -73,7 +73,7 @@ class RuntimeManager {
     const phpRoot = path.join(this.runtimeRoot, 'php');
     const phpIniPath = path.join(this.paths.config, 'php.ini');
     fs.mkdirSync(path.dirname(phpIniPath), { recursive: true });
-    // php.ini is managed by PressDock, so it is refreshed whenever the bundled
+    // php.ini is managed by Brain Press, so it is refreshed whenever the bundled
     // runtime location or the managed settings change.
     const phpIni = createPhpIni({
       extensionPath: path.join(phpRoot, 'ext'),

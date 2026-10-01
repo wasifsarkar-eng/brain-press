@@ -4,10 +4,13 @@ const https = require('node:https');
 const path = require('node:path');
 const { extractZip } = require('./safe-zip');
 
+// Packages verified before the rename to Brain Press carry the PressDock marker.
+const VERIFIED_MARKERS = ['.brainpress-verified.json', '.pressdock-verified.json'];
+
 function get(url, redirects = 0) {
   if (redirects > 5) return Promise.reject(new Error('Too many redirects from the WordPress download service.'));
   return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'PressDock WordPress manager' } }, (response) => {
+    https.get(url, { headers: { 'User-Agent': 'BrainPress-WordPress-manager' } }, (response) => {
       if ([301, 302, 303, 307, 308].includes(response.statusCode) && response.headers.location) {
         response.resume();
         resolve(get(new URL(response.headers.location, url).toString(), redirects + 1));
@@ -102,8 +105,8 @@ class WordPressManager {
       : requestedVersion);
     const packagePath = path.join(this.cachePath, version);
     for (const candidate of [packagePath, this.bundledCachePath && path.join(this.bundledCachePath, version)].filter(Boolean)) {
-      const marker = path.join(candidate, '.pressdock-verified.json');
-      if (fs.existsSync(marker) && fs.existsSync(path.join(candidate, 'wp-admin', 'index.php'))) {
+      const marker = VERIFIED_MARKERS.map((name) => path.join(candidate, name)).find((file) => fs.existsSync(file));
+      if (marker && fs.existsSync(path.join(candidate, 'wp-admin', 'index.php'))) {
         const verified = JSON.parse(fs.readFileSync(marker, 'utf8'));
         if (verified.version === version && verified.fileCount >= 100) return { version, packagePath: candidate, cached: true };
       }
@@ -135,7 +138,7 @@ class WordPressManager {
       const stagingPath = `${packagePath}.staging-${nonce}`;
       fs.rmSync(stagingPath, { recursive: true, force: true });
       fs.cpSync(sourcePath, stagingPath, { recursive: true, errorOnExist: true, force: false });
-      fs.writeFileSync(path.join(stagingPath, '.pressdock-verified.json'), JSON.stringify({ version, fileCount, verifiedAt: new Date().toISOString() }, null, 2));
+      fs.writeFileSync(path.join(stagingPath, VERIFIED_MARKERS[0]), JSON.stringify({ version, fileCount, verifiedAt: new Date().toISOString() }, null, 2));
       fs.rmSync(packagePath, { recursive: true, force: true });
       fs.renameSync(stagingPath, packagePath);
       this.logger?.info('wordpress-package-verified', { version, fileCount });
@@ -154,7 +157,7 @@ class WordPressManager {
     fs.mkdirSync(sitePath, { recursive: true });
     fs.cpSync(pkg.packagePath, sitePath, {
       recursive: true,
-      filter: (source) => path.basename(source) !== '.pressdock-verified.json'
+      filter: (source) => !VERIFIED_MARKERS.includes(path.basename(source))
     });
     return { version: pkg.version, sitePath };
   }

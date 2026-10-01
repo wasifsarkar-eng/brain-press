@@ -15,7 +15,14 @@ const { normalizeRemotePath, remoteProjectKey } = require('./shell');
 const { localSiteUrl } = require('../runtime/site-manager');
 
 // Files that describe one environment and must never travel between them.
-const NEVER_SYNC_ROOT = new Set(['wp-config.php', '.htaccess', '.user.ini', 'php.ini', 'pressdock.json', '.pressdock-router.php', '.git', '.gitignore', 'error_log']);
+const NEVER_SYNC_ROOT = new Set([
+  'wp-config.php', '.htaccess', '.user.ini', 'php.ini', '.git', '.gitignore', 'error_log',
+  'brainpress.json', '.brainpress-router.php', 'pressdock.json', '.pressdock-router.php'
+]);
+// Brain Press keeps its server files in ~/.brainpress. Backups taken by
+// PressDock, before the rename, stay in ~/.pressdock and can still be restored.
+const REMOTE_ROOT = '.brainpress';
+const LEGACY_REMOTE_ROOT = '.pressdock';
 const NEVER_PUSH_ANYWHERE = new Set(['.git', 'node_modules', '.DS_Store', 'Thumbs.db', 'error_log', 'debug.log']);
 const PUSH_SCOPES = ['database', 'themes', 'plugins', 'uploads', 'core'];
 const HISTORY_LIMIT = 20;
@@ -48,10 +55,10 @@ function comparableUrl(url) {
   return `${parsed.host}/${parsed.segments.join('/')}`;
 }
 
-// Describes what changed on the server since PressDock last synced, so a push
+// Describes what changed on the server since Brain Press last synced, so a push
 // cannot silently overwrite new orders, comments, or edits made on the live site.
 function describeDrift(baseline, current) {
-  if (!baseline) return ['PressDock has no record of the server state for this site, so it cannot tell whether the live database changed.'];
+  if (!baseline) return ['Brain Press has no record of the server state for this site, so it cannot tell whether the live database changed.'];
   const changes = [];
   if (baseline.posts && current.posts && (baseline.posts.count !== current.posts.count || baseline.posts.lastModified !== current.posts.lastModified)) {
     changes.push(`Posts, pages, or orders changed on the server (${baseline.posts.count} → ${current.posts.count} items, last edit ${current.posts.lastModified || 'unknown'}).`);
@@ -134,8 +141,8 @@ class SyncManager {
   async testAccount(accountId) {
     const account = this.account(accountId);
     try {
-      const result = await this.pool.run(account, (session) => session.runScript('printf "pressdock-ok\\t%s\\n" "$HOME"'));
-      const line = tabbedRows(result.stdout).find(([marker]) => marker === 'pressdock-ok');
+      const result = await this.pool.run(account, (session) => session.runScript('printf "brainpress-ok\\t%s\\n" "$HOME"'));
+      const line = tabbedRows(result.stdout).find(([marker]) => marker === 'brainpress-ok');
       if (!line) throw new Error('Shell access looks disabled for this cPanel account. Ask your host to enable SSH access.');
       return { ok: true, home: line[1] || null, fingerprint: account.hostKeyFingerprint };
     } catch (error) {
@@ -186,7 +193,7 @@ class SyncManager {
     return discovery;
   }
 
-  // Everything PressDock needs to know about one remote site. The database
+  // Everything Brain Press needs to know about one remote site. The database
   // password is kept inside the main process and never returned to the window.
   async inspectInternal(account, remotePath, session) {
     const sitePath = assertPathInAccount(account, remotePath);
@@ -197,17 +204,17 @@ class SyncManager {
     const configLocation = known?.configLocation === 'parent' ? 'parent' : 'site';
     const configText = (await session.runScript(scripts.readConfigScript(sitePath, configLocation))).stdout;
     const config = parseWpConfig(configText);
-    if (config.multisite) throw new Error('This is a WordPress multisite network. PressDock currently syncs single sites only.');
+    if (config.multisite) throw new Error('This is a WordPress multisite network. Brain Press currently syncs single sites only.');
     const stats = parseStats((await session.runScript(scripts.databaseInfoScript(config, config.tablePrefix))).stdout);
     if (!stats.siteUrl) throw new Error(`The ${config.tablePrefix}options table has no siteurl. Check the table prefix in wp-config.php.`);
     const sizes = Object.fromEntries(tabbedRows((await session.runScript(scripts.sizeScript(sitePath))).stdout)
       .map(([label, value]) => [label, Number(value) || 0]));
     const warnings = [];
     if (stats.home && comparableUrl(stats.home) !== comparableUrl(stats.siteUrl)) {
-      throw new Error(`This site's WordPress Address (${stats.siteUrl}) and Site Address (${stats.home}) differ. PressDock supports sites where they match.`);
+      throw new Error(`This site's WordPress Address (${stats.siteUrl}) and Site Address (${stats.home}) differ. Brain Press supports sites where they match.`);
     }
     if (stats.tables?.other > 0) {
-      warnings.push(`The database is shared with ${stats.tables.other} other table(s). PressDock only reads and writes tables starting with ${config.tablePrefix}.`);
+      warnings.push(`The database is shared with ${stats.tables.other} other table(s). Brain Press only reads and writes tables starting with ${config.tablePrefix}.`);
     }
     const children = discovery?.projects.filter((project) => project.wordpress && project.path.startsWith(`${sitePath}/`)).map((project) => project.path) || [];
     if (children.length) {
@@ -546,7 +553,7 @@ class SyncManager {
           progress('Packing local files', null);
           const archive = path.join(transfer, 'files.tar.gz');
           await this.buildFilesArchive(site, paths, archive);
-          filesRemote = `.pressdock/tmp/${operation}-files.tar.gz`;
+          filesRemote = `${REMOTE_ROOT}/tmp/${operation}-files.tar.gz`;
           remoteUploads.push(filesRemote);
           progress('Uploading files', 0);
           await this.uploadVerified(session, archive, filesRemote, progress, 'Uploading files');
@@ -555,7 +562,7 @@ class SyncManager {
           progress('Preparing the database for the server', null);
           const databaseFile = path.join(transfer, 'database.sql.gz');
           await this.buildDatabaseFile(site, buildUrlRewrite({ from: localSiteUrl(site), to: site.remote.url }), databaseFile);
-          databaseRemote = `.pressdock/tmp/${operation}-database.sql.gz`;
+          databaseRemote = `${REMOTE_ROOT}/tmp/${operation}-database.sql.gz`;
           remoteUploads.push(databaseRemote);
           progress('Uploading the database', 0);
           await this.uploadVerified(session, databaseFile, databaseRemote, progress, 'Uploading the database');
@@ -563,7 +570,7 @@ class SyncManager {
         if (!filesRemote && !databaseRemote) throw new Error('Nothing in the selected parts exists locally, so there is nothing to push.');
 
         const key = remoteProjectKey(site.remote.path);
-        const backupDir = `.pressdock/backups/${key}/${operation}`;
+        const backupDir = `${REMOTE_ROOT}/backups/${key}/${operation}`;
         progress('Backing up the server, then applying your changes', null);
         const applied = Object.fromEntries(tabbedRows((await session.runScript(scripts.applyScript({
           sitePath: site.remote.path,
@@ -573,7 +580,7 @@ class SyncManager {
           databaseFile: databaseRemote,
           db: inspection.config,
           prefix: inspection.config.tablePrefix,
-          projectBackupRoot: `.pressdock/backups/${key}`
+          projectBackupRoot: `${REMOTE_ROOT}/backups/${key}`
         }))).stdout));
 
         let localCopy = null;
@@ -599,6 +606,7 @@ class SyncManager {
             at,
             scopes: parts,
             remoteBackup: operation,
+            backupRoot: REMOTE_ROOT,
             localBackup: localCopy ? path.basename(localCopy) : null,
             message: `Pushed ${parts.join(', ')} to ${account.label}`
           }, ...(config.remote.history || [])].slice(0, HISTORY_LIMIT);
@@ -623,7 +631,8 @@ class SyncManager {
     const progress = (message, bytes) => onProgress({ phase: 'restore', message, bytes });
     return this.lockSite(site.id, () => this.pool.run(account, async (session) => {
       const key = remoteProjectKey(site.remote.path);
-      const source = `.pressdock/backups/${key}/${backupId}`;
+      const entry = (site.remote.history || []).find((item) => item.remoteBackup === backupId);
+      const source = `${entry?.backupRoot === REMOTE_ROOT ? REMOTE_ROOT : LEGACY_REMOTE_ROOT}/backups/${key}/${backupId}`;
       const manifest = tabbedRows((await session.runScript(scripts.readManifestScript(source))).stdout);
       const hasDatabase = manifest.some(([marker]) => marker === 'DB');
       const hasFiles = manifest.some(([marker]) => marker === 'FILES');
@@ -633,20 +642,20 @@ class SyncManager {
       progress('Backing up the current server state, then restoring', null);
       await session.runScript(scripts.applyScript({
         sitePath: site.remote.path,
-        backupDir: `.pressdock/backups/${key}/${operation}`,
+        backupDir: `${REMOTE_ROOT}/backups/${key}/${operation}`,
         paths,
         filesArchive: hasFiles ? `${source}/files.tar.gz` : null,
         databaseFile: hasDatabase ? `${source}/db.sql.gz` : null,
         db: inspection.config,
         prefix: inspection.config.tablePrefix,
-        projectBackupRoot: `.pressdock/backups/${key}`,
+        projectBackupRoot: `${REMOTE_ROOT}/backups/${key}`,
         keepBackups: 6
       }));
       const after = parseStats((await session.runScript(scripts.databaseInfoScript(inspection.config, inspection.config.tablePrefix))).stdout);
       const at = new Date().toISOString();
       const updated = this.siteManager.updateConfig(site, (config) => {
         config.remote.baseline = baselineFrom(after);
-        config.remote.history = [{ id: operation, type: 'restore', at, remoteBackup: operation, message: `Restored the server backup from ${backupId}` }, ...(config.remote.history || [])].slice(0, HISTORY_LIMIT);
+        config.remote.history = [{ id: operation, type: 'restore', at, remoteBackup: operation, backupRoot: REMOTE_ROOT, message: `Restored the server backup from ${backupId}` }, ...(config.remote.history || [])].slice(0, HISTORY_LIMIT);
       });
       progress('Restore complete', null);
       return { site: updated, backup: operation };
@@ -658,4 +667,4 @@ class SyncManager {
   }
 }
 
-module.exports = { PUSH_SCOPES, SyncManager, describeDrift, parseStats, stamp };
+module.exports = { LEGACY_REMOTE_ROOT, PUSH_SCOPES, REMOTE_ROOT, SyncManager, describeDrift, parseStats, stamp };

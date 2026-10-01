@@ -3,7 +3,7 @@ const path = require('node:path');
 const electronPath = require('electron');
 
 // Terminals inside Electron-based editors (such as VS Code) export
-// ELECTRON_RUN_AS_NODE, which would run PressDock as plain Node instead of the app.
+// ELECTRON_RUN_AS_NODE, which would run Brain Press as plain Node instead of the app.
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 

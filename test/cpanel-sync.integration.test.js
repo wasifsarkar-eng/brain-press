@@ -92,7 +92,7 @@ test('pull a cPanel WordPress site, change it locally, push it back, and restore
   skip: !ready && 'Needs staged runtimes (npm run prepare:win-runtime) and Git for Windows.',
   timeout: 15 * 60 * 1000
 }, async (context) => {
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pressdock-cpanel-'));
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'brainpress-cpanel-'));
   const home = path.join(tempRoot, 'home', 'account');
   const workspacePath = path.join(tempRoot, 'workspace');
   fs.mkdirSync(path.join(home, 'public_html', 'cgi-bin'), { recursive: true });
@@ -163,7 +163,7 @@ test('pull a cPanel WordPress site, change it locally, push it back, and restore
   const sites = {};
   for (const [folder, prefix, title] of [['project1', 'wp_', 'Remote One'], ['project10', 'p10_', 'Remote Ten']]) {
     const sitePath = path.join(home, 'public_html', folder);
-    fs.cpSync(wordpressSource, sitePath, { recursive: true, filter: (source) => path.basename(source) !== '.pressdock-verified.json' });
+    fs.cpSync(wordpressSource, sitePath, { recursive: true, filter: (source) => !/^\.(?:brainpress|pressdock)-verified\.json$/.test(path.basename(source)) });
     fs.writeFileSync(path.join(sitePath, 'wp-config.php'), remoteWpConfig({ prefix, port: remoteDb.port }));
     fs.writeFileSync(path.join(sitePath, '.htaccess'), '# host specific rules\nAddHandler application/x-httpd-ea-php84 .php\n');
     await remoteCli.run(sitePath, ['core', 'install', `--url=https://example.test/${folder}`, `--title=${title}`,
@@ -188,7 +188,7 @@ test('pull a cPanel WordPress site, change it locally, push it back, and restore
     toolPaths: [path.join(runtimeRoot, 'mariadb', 'bin')]
   });
 
-  // --- PressDock side.
+  // --- Brain Press side.
   const accounts = [buildAccount({ label: 'Main hosting', host: '127.0.0.1', port: fakeServer.port, username: 'account', authType: 'password' })];
   runtime.credentialStore.set(accounts[0].credentialId, SSH_PASSWORD);
   const siteManager = new SiteManager({ runtime });
@@ -250,7 +250,7 @@ test('pull a cPanel WordPress site, change it locally, push it back, and restore
   // --- Local changes: a theme file, a setting, and new content.
   const themeDir = fs.readdirSync(path.join(pulled.folderPath, 'wp-content', 'themes'))
     .find((entry) => fs.statSync(path.join(pulled.folderPath, 'wp-content', 'themes', entry)).isDirectory());
-  fs.writeFileSync(path.join(pulled.folderPath, 'wp-content', 'themes', themeDir, 'pressdock-push.txt'), 'made locally');
+  fs.writeFileSync(path.join(pulled.folderPath, 'wp-content', 'themes', themeDir, 'brainpress-push.txt'), 'made locally');
   await evalPhp(pulled.folderPath, `
     update_option('blogname', 'Changed Locally');
     wp_insert_post(['post_title' => 'Made locally', 'post_status' => 'publish', 'post_content' => '<a href="${localUrl}/new-page/">New</a>']);`);
@@ -282,20 +282,32 @@ test('pull a cPanel WordPress site, change it locally, push it back, and restore
   assert.equal(remoteAfter.users, remoteBefore.users);
   assert.equal(remoteAfter.terms, remoteBefore.terms);
   assert.equal((await readSite(sites.project10)).blogname, 'Remote Ten', 'the other site in the shared database is untouched');
-  assert.ok(fs.existsSync(path.join(sites.project1, 'wp-content', 'themes', themeDir, 'pressdock-push.txt')));
+  assert.ok(fs.existsSync(path.join(sites.project1, 'wp-content', 'themes', themeDir, 'brainpress-push.txt')));
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(sites.project1, 'wp-config.php'))).digest('hex'), remoteConfigHash, 'remote wp-config.php is never overwritten');
   assert.match(fs.readFileSync(path.join(sites.project1, '.htaccess'), 'utf8'), /ea-php84/, 'remote .htaccess is never overwritten');
-  const backupDir = path.join(home, '.pressdock', 'backups', 'public_html_project1', pushed.backup);
+  const backupDir = path.join(home, '.brainpress', 'backups', 'public_html_project1', pushed.backup);
   for (const file of ['db.sql.gz', 'files.tar.gz', 'manifest.txt']) assert.ok(fs.existsSync(path.join(backupDir, file)), `${file} backup exists`);
-  assert.equal(fs.readdirSync(path.join(home, '.pressdock', 'tmp')).filter((name) => !name.startsWith('status.')).length, 0, 'uploads are cleaned up');
+  assert.equal(fs.readdirSync(path.join(home, '.brainpress', 'tmp')).filter((name) => !name.startsWith('status.')).length, 0, 'uploads are cleaned up');
   assert.ok(pushed.site.remote.history[0].localBackup, 'a local copy of the server backup is kept');
   assert.deepEqual((await sync.pushPreview(pushed.site)).drift, [], 'the baseline moves forward after a push');
 
   // --- Restore the pre-push server state.
-  await sync.restore(pushed.site, pushed.backup, { confirmation: 'project1' });
+  const firstRestore = await sync.restore(pushed.site, pushed.backup, { confirmation: 'project1' });
   const restored = await readSite(sites.project1);
   assert.equal(restored.blogname, 'Remote One');
   assert.equal(restored.comments, remoteAfter.comments + 1, 'the live comment is back');
+
+  // --- Backups taken by PressDock live in ~/.pressdock and carry no backupRoot.
+  const projectBackups = (root) => path.join(home, root, 'backups', 'public_html_project1');
+  fs.mkdirSync(projectBackups('.pressdock'), { recursive: true });
+  fs.renameSync(path.join(projectBackups('.brainpress'), firstRestore.backup), path.join(projectBackups('.pressdock'), firstRestore.backup));
+  const legacySite = siteManager.updateConfig(firstRestore.site, (config) => { delete config.remote.history[0].backupRoot; });
+  await new Promise((resolve) => setTimeout(resolve, 1100)); // backup ids have one-second resolution
+  await sync.restore(legacySite, firstRestore.backup, { confirmation: 'project1' });
+  assert.equal((await readSite(sites.project1)).blogname, 'Changed Locally', 'a PressDock backup is restored from ~/.pressdock');
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await sync.restore(siteManager.readSite(pulled.folderPath), pushed.backup, { confirmation: 'project1' });
+  assert.equal((await readSite(sites.project1)).blogname, 'Remote One');
 
   // --- Refresh the local copy from the server.
   const refreshed = (await sync.refresh(siteManager.readSite(pulled.folderPath), { includeFiles: false })).site;

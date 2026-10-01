@@ -42,7 +42,7 @@ class GitManager {
   }
 
   async run(args, cwd, { timeout = 120000 } = {}) {
-    if (!fs.existsSync(this.executable)) throw new Error('PressDock Git runtime is missing. Reinstall or repair PressDock.');
+    if (!fs.existsSync(this.executable)) throw new Error('Brain Press Git runtime is missing. Reinstall or repair Brain Press.');
     if (!path.isAbsolute(cwd) || !fs.existsSync(cwd)) throw new Error('The Git project folder is unavailable.');
     try {
       const result = await execFileAsync(this.executable, args, {
@@ -62,7 +62,7 @@ class GitManager {
 
   async init(folderPath) {
     await this.run(['init'], folderPath);
-    for (const [key, value] of [['user.name', 'PressDock User'], ['user.email', 'pressdock@localhost.invalid']]) {
+    for (const [key, value] of [['user.name', 'Brain Press User'], ['user.email', 'brainpress@localhost.invalid']]) {
       try {
         await this.run(['config', '--get', key], folderPath);
       } catch {
