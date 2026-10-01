@@ -1,8 +1,27 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+function subscribe(channel, listener) {
+  const handler = (_event, payload) => listener(payload);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
+
 contextBridge.exposeInMainWorld('brainpress', {
+  // Read synchronously once, so the first paint already uses the saved theme.
+  initialTheme: ipcRenderer.sendSync('settings:theme-sync'),
+  getInfo: () => ipcRenderer.invoke('app:info'),
+  setTheme: (themeId) => ipcRenderer.invoke('settings:set-theme', themeId),
+  onTheme: (listener) => subscribe('brainpress:theme', listener),
+  onCommand: (listener) => subscribe('brainpress:command', listener),
+  popupMenu: (name, x, y) => ipcRenderer.invoke('menu:popup', name, x, y),
+  setMenuContext: (context) => ipcRenderer.invoke('menu:context', context),
+  siteContextMenu: (siteId, x, y) => ipcRenderer.invoke('menu:site', siteId, x, y),
+  runtimeStatus: () => ipcRenderer.invoke('runtime:status'),
+  startDatabase: () => ipcRenderer.invoke('database:start'),
+
   getState: () => ipcRenderer.invoke('app:get-state'),
   chooseWorkspace: () => ipcRenderer.invoke('workspace:choose'),
+  openWorkspaceFolder: () => ipcRenderer.invoke('workspace:open'),
 
   createSite: (name) => ipcRenderer.invoke('site:create', name),
   startSite: (id) => ipcRenderer.invoke('site:start', id),
@@ -29,11 +48,7 @@ contextBridge.exposeInMainWorld('brainpress', {
   pushPreview: (id) => ipcRenderer.invoke('site:push-preview', id),
   pushSite: (id, options) => ipcRenderer.invoke('site:push', id, options),
   restoreBackup: (id, backupId, confirmation) => ipcRenderer.invoke('site:restore', id, backupId, confirmation),
-  onProgress: (listener) => {
-    const handler = (_event, payload) => listener(payload);
-    ipcRenderer.on('brainpress:progress', handler);
-    return () => ipcRenderer.removeListener('brainpress:progress', handler);
-  },
+  onProgress: (listener) => subscribe('brainpress:progress', listener),
 
   enableGit: (id) => ipcRenderer.invoke('site:git-enable', id),
   gitStatus: (id) => ipcRenderer.invoke('site:git-status', id),

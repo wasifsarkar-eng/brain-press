@@ -3,108 +3,143 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f4f6f3" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'" />
     <title>Brain Press</title>
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="themes.css" />
   </head>
   <body>
-    <div class="app-shell">
-      <aside class="sidebar">
-        <a class="brand" href="#" aria-label="Brain Press home">
-          <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
-          <span class="brand-name">brain press<span class="brand-period">.</span></span>
-        </a>
-        <div class="workspace-label">WORKSPACE</div>
-        <button class="nav-item" data-view="accounts" type="button"><span class="nav-glyph" aria-hidden="true">◌</span>cPanel accounts<span class="nav-count" id="nav-account-count">0</span></button>
-        <button class="nav-item" data-view="sites" type="button"><span class="nav-glyph sites-glyph" aria-hidden="true">▦</span>Local sites<span class="nav-count" id="nav-site-count">0</span></button>
-        <div class="sidebar-rule"></div>
-        <div class="workspace-label">PREFERENCES</div>
-        <button class="nav-item" id="choose-workspace" type="button"><span class="nav-glyph" aria-hidden="true">⌘</span>Local folder</button>
-        <div class="sidebar-footer">
-          <div class="local-mark"><span class="local-dot"></span><span><strong>Pull · edit · push</strong><small>Backups before every push</small></span></div>
-          <span class="version-tag">v0.6.3</span>
+    <!-- Decorative layers; each theme decides which ones it shows. -->
+    <div class="ambient" aria-hidden="true"><span class="blob blob-1"></span><span class="blob blob-2"></span><span class="blob blob-3"></span><span class="ambient-grid"></span><span class="ambient-noise"></span></div>
+    <div class="scanlines" aria-hidden="true"></div>
+
+    <div class="app">
+      <header class="titlebar">
+        <div class="titlebar-brand"><span class="logo-mark" data-icon="brain"></span><span class="titlebar-name">Brain Press</span></div>
+        <nav class="menubar" aria-label="Application menu">
+          <button class="menubar-item" type="button" data-menu="file"><u>F</u>ile</button>
+          <button class="menubar-item" type="button" data-menu="sites"><u>S</u>ites</button>
+          <button class="menubar-item" type="button" data-menu="view"><u>V</u>iew</button>
+          <button class="menubar-item" type="button" data-menu="help"><u>H</u>elp</button>
+        </nav>
+        <div class="titlebar-title"><span id="title-view">cPanel accounts</span><span class="titlebar-site" id="title-site"></span></div>
+      </header>
+
+      <div class="toolbar" role="toolbar" aria-label="Main actions">
+        <div class="toolbar-group">
+          <button class="tool-button tool-primary" id="tool-pull" type="button" title="Pull a site from cPanel"><span data-icon="download"></span><span>Pull from cPanel</span></button>
+          <button class="tool-button" id="tool-new-site" type="button" title="New blank site (Ctrl+N)"><span data-icon="plus"></span><span>New site</span></button>
+          <button class="tool-button" id="tool-add-account" type="button" title="Add cPanel account (Ctrl+Shift+N)"><span data-icon="server"></span><span>Add account</span></button>
         </div>
-      </aside>
+        <span class="toolbar-divider" aria-hidden="true"></span>
+        <div class="toolbar-group" id="site-tools">
+          <button class="tool-button" data-tool="toggle" type="button" title="Start site (F5)"><span data-icon="play"></span><span>Start</span></button>
+          <button class="tool-button" data-tool="open" type="button" title="Open in browser (Ctrl+B)"><span data-icon="external"></span><span>Open</span></button>
+          <button class="tool-button" data-tool="push" type="button" title="Push to cPanel (Ctrl+Shift+P)"><span data-icon="upload"></span><span>Push</span></button>
+          <span class="toolbar-site" id="toolbar-site"></span>
+        </div>
+        <div class="toolbar-spacer"></div>
+        <label class="search-box"><span data-icon="search"></span><input id="search" type="search" placeholder="Search sites" aria-label="Search" autocomplete="off" /><kbd>Ctrl F</kbd></label>
+        <button class="db-pill" id="db-pill" type="button" title="Local MariaDB server"><span class="db-dot"></span><span data-icon="database"></span><span id="db-label">MariaDB</span></button>
+      </div>
 
-      <main class="main-area">
-        <header class="topbar">
-          <div class="breadcrumb"><span>Workspace</span><span class="crumb-slash">/</span><strong id="breadcrumb-view">cPanel accounts</strong></div>
-          <div class="topbar-actions">
-            <div class="system-status"><span></span><span id="runtime-label">Checking runtime…</span></div>
+      <div class="workbench">
+        <aside class="sidebar" aria-label="Navigation">
+          <div class="sidebar-label">Workspace</div>
+          <button class="nav-item" data-view="accounts" type="button"><span data-icon="server"></span><span class="nav-text">cPanel accounts</span><span class="nav-count" id="nav-account-count">0</span></button>
+          <button class="nav-item" data-view="sites" type="button"><span data-icon="layers"></span><span class="nav-text">Local sites</span><span class="nav-count" id="nav-site-count">0</span></button>
+          <div class="sidebar-sites" id="sidebar-sites"></div>
+          <div class="sidebar-bottom">
+            <button class="nav-item" data-view="settings" type="button"><span data-icon="settings"></span><span class="nav-text">Settings</span></button>
           </div>
-        </header>
+        </aside>
 
-        <div class="page-content">
+        <main class="content" id="content">
           <!-- cPanel accounts and their WordPress projects -->
           <section id="view-accounts" class="view" hidden>
-            <section class="page-heading">
-              <div>
-                <div class="eyebrow"><span class="eyebrow-line"></span>YOUR HOSTING</div>
-                <h1>cPanel accounts<span class="heading-count" id="heading-account-count">00</span></h1>
-                <p class="heading-copy">Browse the WordPress projects in each account, pull one to work on it locally, then push it back.</p>
-              </div>
-              <button class="button button-primary" id="add-account" type="button"><span class="plus-icon" aria-hidden="true">+</span>Add cPanel account</button>
-            </section>
-            <div class="accounts-grid">
-              <section class="accounts-panel" aria-label="cPanel accounts">
-                <div class="panel-head"><span>ACCOUNTS</span></div>
+            <header class="view-header">
+              <div><h1>cPanel accounts</h1><p>Browse the WordPress projects in each account and pull one to work on it locally.</p></div>
+              <button class="button button-primary" id="add-account" type="button"><span data-icon="plus"></span>Add cPanel account</button>
+            </header>
+            <div class="split split-accounts">
+              <section class="panel panel-list" aria-label="cPanel accounts" data-spotlight>
+                <div class="panel-head"><span>Accounts</span></div>
                 <div id="accounts-list" class="accounts-list"></div>
                 <div id="accounts-empty" class="empty-state compact">
-                  <h3>Connect your first cPanel account.</h3>
+                  <span class="empty-icon" data-icon="server"></span>
+                  <h3>Connect your first cPanel account</h3>
                   <p>Brain Press connects over SSH with your cPanel username. Enable SSH access in cPanel first if your host requires it.</p>
                 </div>
               </section>
-              <section class="projects-panel" id="projects-panel" aria-live="polite"></section>
+              <section class="panel panel-main" id="projects-panel" aria-live="polite" data-spotlight></section>
             </div>
           </section>
 
           <!-- Local sites -->
           <section id="view-sites" class="view" hidden>
-            <section class="page-heading">
-              <div>
-                <div class="eyebrow"><span class="eyebrow-line"></span>ON THIS COMPUTER</div>
-                <h1>Local sites<span class="heading-count" id="heading-site-count">00</span></h1>
-                <p class="heading-copy">Copies you are working on. Start one, edit it, and push it back to cPanel when it is ready.</p>
+            <header class="view-header">
+              <div><h1>Local sites</h1><p id="sites-summary">Copies you are working on.</p></div>
+              <div class="header-actions">
+                <button class="button button-quiet" id="refresh-sites" type="button"><span data-icon="refresh"></span>Refresh</button>
+                <button class="button button-quiet" id="new-site" type="button"><span data-icon="plus"></span>New blank site</button>
+                <button class="button button-primary" id="go-pull" type="button"><span data-icon="download"></span>Pull from cPanel</button>
               </div>
-              <div class="heading-actions">
-                <button class="button button-quiet" id="new-site" type="button">New blank site</button>
-                <button class="button button-primary" id="go-pull" type="button">Pull from cPanel <span aria-hidden="true">→</span></button>
-              </div>
-            </section>
-
-            <section class="summary-row" aria-label="Workspace summary">
-              <div class="summary-item"><div class="summary-label">LOCAL SITES</div><div class="summary-value" id="total-sites">0</div><div class="summary-note">In this workspace</div></div>
-              <div class="summary-item"><div class="summary-label">RUNNING</div><div class="summary-value" id="running-sites">0</div><div class="summary-note">Ready in your browser</div></div>
-              <div class="summary-item"><div class="summary-label">LINKED TO CPANEL</div><div class="summary-value" id="linked-sites">0</div><div class="summary-note">Can push back</div></div>
-              <div class="workspace-path"><span class="folder-icon" aria-hidden="true">▱</span><span><small>WORKSPACE FOLDER</small><strong id="workspace-path">Loading local folder…</strong></span><button id="change-folder" class="icon-button" type="button" title="Choose workspace folder" aria-label="Choose workspace folder">↗</button></div>
-            </section>
-
-            <div class="section-heading"><div><h2>Your sites</h2><span class="section-subtitle">Local environments, ready when you are.</span></div><button id="refresh-sites" class="text-button" type="button"><span aria-hidden="true">↻</span> Refresh</button></div>
-            <div class="workspace-grid">
-              <section class="sites-panel" aria-label="WordPress sites">
-                <div class="sites-table-head"><span>SITE</span><span>STATUS</span><span>CPANEL</span><span>LAST SYNC</span><span></span></div>
-                <div id="sites-list" class="sites-list"></div>
+            </header>
+            <div class="split split-sites">
+              <section class="panel panel-list" aria-label="WordPress sites" data-spotlight>
+                <div class="table-head sites-table-head"><span>Site</span><span>Status</span><span>cPanel</span><span>Last sync</span></div>
+                <div id="sites-list" class="sites-list" role="listbox" aria-label="Local sites" tabindex="0"></div>
                 <div id="empty-state" class="empty-state">
-                  <div class="empty-art" aria-hidden="true"><div class="art-window"><i></i><i></i><i></i><b>W</b></div><span class="art-plus">+</span></div>
-                  <h3>Pull a site to get started.</h3>
+                  <span class="empty-icon" data-icon="layers"></span>
+                  <h3>Pull a site to get started</h3>
                   <p>Pick a WordPress project from one of your cPanel accounts. Brain Press copies its files and database here so you can work on it safely.</p>
                   <button class="button button-primary" id="empty-pull" type="button">Browse cPanel projects</button>
                 </div>
               </section>
-              <aside id="site-detail" class="detail-panel" aria-live="polite"></aside>
+              <aside id="site-detail" class="panel panel-detail" aria-live="polite" data-spotlight></aside>
             </div>
           </section>
 
-          <footer class="page-footer"><span>Made for work that stays yours.</span><span class="footer-credit">Brain Press by Muhammad Wasif</span></footer>
-        </div>
-      </main>
+          <!-- Settings -->
+          <section id="view-settings" class="view" hidden>
+            <header class="view-header"><div><h1>Settings</h1><p>Appearance, folders, and version information.</p></div></header>
+            <div class="settings-grid">
+              <section class="panel settings-panel" data-spotlight>
+                <div class="panel-head"><span>Appearance</span></div>
+                <div class="theme-grid" id="theme-grid" role="radiogroup" aria-label="Theme"></div>
+              </section>
+              <section class="panel settings-panel" data-spotlight>
+                <div class="panel-head"><span>Folders</span></div>
+                <dl class="facts">
+                  <dt>Workspace</dt><dd><span class="selectable" id="settings-workspace"></span></dd>
+                  <dt>App data</dt><dd><span class="selectable" id="settings-data"></span></dd>
+                </dl>
+                <div class="panel-actions">
+                  <button class="button button-quiet button-small" id="settings-change-workspace" type="button"><span data-icon="folder"></span>Change workspace…</button>
+                  <button class="button button-quiet button-small" data-command="open-workspace" type="button">Open workspace</button>
+                </div>
+              </section>
+              <section class="panel settings-panel" data-spotlight>
+                <div class="panel-head"><span>About</span></div>
+                <dl class="facts" id="settings-about"></dl>
+              </section>
+            </div>
+          </section>
+        </main>
+      </div>
+
+      <footer class="statusbar">
+        <span class="status-item" id="status-runtime"><span class="status-dot"></span><span id="runtime-label">Checking runtime…</span></span>
+        <span class="status-item status-path selectable" id="status-workspace"></span>
+        <div class="ticker" aria-hidden="true"><div class="ticker-track"><span id="ticker-a"></span><span id="ticker-b"></span></div></div>
+        <span class="status-credit">Brain Press by Muhammad Wasif</span>
+      </footer>
     </div>
 
     <!-- One dialog shell; renderer.js fills it for each action. -->
     <dialog id="action-dialog" class="app-dialog">
       <form id="action-form" method="dialog" novalidate>
-        <div class="dialog-topline"><span class="dialog-kicker" id="action-kicker"></span><button class="dialog-close" type="button" data-dialog-close aria-label="Close">×</button></div>
+        <div class="dialog-topline"><span class="dialog-kicker" id="action-kicker"></span><button class="dialog-close" type="button" data-dialog-close aria-label="Close"><span data-icon="x"></span></button></div>
         <h2 id="action-title"></h2>
         <div id="action-body" class="dialog-body"></div>
         <p class="dialog-error" id="action-error" role="alert" hidden></p>
@@ -117,7 +152,7 @@
 
     <dialog id="progress-dialog" class="app-dialog progress-dialog">
       <div class="progress-content">
-        <span class="dialog-kicker" id="progress-kicker">WORKING</span>
+        <span class="dialog-kicker" id="progress-kicker">Working</span>
         <h2 id="progress-title">Working…</h2>
         <div class="progress-track" role="progressbar" aria-label="Operation in progress"><span></span></div>
         <p id="progress-message">Starting…</p>

@@ -59,6 +59,32 @@ Each site keeps its own port, and ports of stopped sites are never given to new 
 
 Any other process holding the port is reported, never stopped.
 
+## The window
+
+- **Title bar:** **File**, **Sites**, **View** and **Help** menus open from the title bar, or with Alt+F, Alt+S, Alt+V and Alt+H.
+- **Toolbar:** the main actions, a search box for the current list, and the local MariaDB status.
+  - When the status shows stopped, clicking it starts MariaDB.
+- **Sidebar:** switches between cPanel accounts, local sites and Settings.
+  - It also lists every local site, with a dot showing whether it is running.
+- **Site menu:** right-click a site (or use its **…** button) for every action on that site.
+- **Status bar:** the runtime, the workspace folder and the credit.
+- **Window size:** Brain Press reopens at the size and place you left it. If that place is no longer on a screen, it opens at the same size instead.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+N | New blank site |
+| Ctrl+Shift+N | Add cPanel account |
+| Ctrl+Shift+O | Open the workspace folder |
+| F5 / Shift+F5 / Ctrl+Shift+F5 | Start / stop / restart the selected site |
+| Ctrl+B | Open the selected site in the browser |
+| Ctrl+E | Open the selected site's folder |
+| Ctrl+Shift+P | Push the selected site to cPanel |
+| Ctrl+1 / Ctrl+2 / Ctrl+, | cPanel accounts / Local sites / Settings |
+| Ctrl+F | Search the current list |
+| ↑ ↓, Enter, Delete | In the site list: move, start or open, delete |
+| Ctrl+R, Ctrl+= / Ctrl+- / Ctrl+0, F11 | Reload, zoom, full screen |
+| F1 | Documentation |
+
 ## Git (optional add-on)
 
 Git is not needed for anything above. To version a site's files, open the site, expand **Git**, and choose **Enable Git for this site**. Brain Press uses its bundled MinGit, adds a `.gitignore` that excludes `wp-config.php` and uploads, and supports commit, push, and pull to a remote you choose. Remote authentication uses Git Credential Manager or SSH keys.

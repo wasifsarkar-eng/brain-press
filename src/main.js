@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, screen, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { RuntimeManager } = require('./runtime/runtime-manager');
@@ -6,6 +6,9 @@ const { SiteManager, localSiteUrl } = require('./runtime/site-manager');
 const { buildAccount, publicAccount } = require('./remote/accounts');
 const { SyncManager } = require('./remote/sync-manager');
 const { STATE_FILE, legacyUserDataCandidates, migrateLegacyUserData } = require('./legacy-migration');
+const { MENU_IDS, buildMenuTemplate, buildSiteContextTemplate } = require('./app-menu');
+const { THEMES, normalizeTheme, themeById } = require('./themes');
+const { MIN_SIZE, captureBounds, restoreBounds } = require('./window-state');
 
 // Runs before Electron is ready, so the copied Chromium "Local State" (which
 // holds the key for saved passwords) is the one Brain Press opens.
@@ -54,6 +57,7 @@ function loadState() {
   }
   if (!state.workspacePath) state.workspacePath = path.join(app.getPath('documents'), 'Brain Press');
   if (!Array.isArray(state.accounts)) state.accounts = [];
+  state.theme = normalizeTheme(state.theme);
   fs.mkdirSync(state.workspacePath, { recursive: true });
 }
 
@@ -70,22 +74,154 @@ function retireLegacyConnections() {
   saveState();
 }
 
+const TITLE_BAR_HEIGHT = 40;
+
+function titleBarOverlay(themeId) {
+  return { ...themeById(themeId).titleBar, height: TITLE_BAR_HEIGHT };
+}
+
 function createWindow() {
+  const theme = themeById(state.theme);
+  const { bounds, maximized } = restoreBounds(state.window, screen.getAllDisplays().map((display) => display.workArea));
   mainWindow = new BrowserWindow({
-    width: 1480,
-    height: 940,
-    minWidth: 1024,
-    minHeight: 700,
-    backgroundColor: '#f4f6f3',
+    ...bounds,
+    minWidth: MIN_SIZE.width,
+    minHeight: MIN_SIZE.height,
+    show: false,
+    backgroundColor: theme.background,
     title: 'Brain Press',
+    // The page draws the title bar; Windows keeps its own minimize, maximize,
+    // and close buttons on the right, coloured to match the theme.
+    titleBarStyle: 'hidden',
+    titleBarOverlay: titleBarOverlay(theme.id),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      spellcheck: false
     }
   });
+  mainWindow.once('ready-to-show', () => {
+    if (maximized) mainWindow.maximize();
+    mainWindow.show();
+  });
+
+  // Bounds are saved only after the user moves or resizes the window. Saving
+  // on every close would let Windows' DPI rounding grow the window a few
+  // pixels per launch.
+  let boundsTimer;
+  const rememberBounds = () => {
+    clearTimeout(boundsTimer);
+    boundsTimer = setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized() || mainWindow.isFullScreen()) return;
+      state.window = captureBounds(mainWindow);
+      saveState();
+    }, 400);
+  };
+  for (const event of ['resized', 'moved', 'maximize', 'unmaximize']) mainWindow.on(event, rememberBounds);
+  mainWindow.on('close', () => {
+    if (!boundsTimer) return;
+    clearTimeout(boundsTimer);
+    if (!mainWindow.isMinimized() && !mainWindow.isFullScreen()) {
+      state.window = captureBounds(mainWindow);
+      saveState();
+    }
+  });
+
+  const contents = mainWindow.webContents;
+  // The window only ever shows the app itself. Links open in the browser.
+  contents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  contents.on('will-navigate', (event) => event.preventDefault());
+  contents.on('context-menu', (_event, params) => {
+    const template = params.isEditable
+      ? [
+          { role: 'undo', enabled: params.editFlags.canUndo }, { role: 'redo', enabled: params.editFlags.canRedo }, { type: 'separator' },
+          { role: 'cut', enabled: params.editFlags.canCut }, { role: 'copy', enabled: params.editFlags.canCopy },
+          { role: 'paste', enabled: params.editFlags.canPaste }, { type: 'separator' }, { role: 'selectAll' }
+        ]
+      : params.selectionText.trim() ? [{ role: 'copy' }] : null;
+    if (template) Menu.buildFromTemplate(template).popup({ window: mainWindow });
+  });
   mainWindow.loadFile(path.join(__dirname, '..', 'index.html'));
+}
+
+// --- Application menu
+let menuContext = { view: 'accounts', site: null };
+
+function sendCommand(command, siteId = null) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('brainpress:command', { command, siteId });
+}
+
+function openInShell(target) {
+  fs.mkdirSync(target, { recursive: true });
+  return shell.openPath(target);
+}
+
+function docsPath() {
+  const root = app.isPackaged ? path.join(process.resourcesPath, 'docs') : path.join(app.getAppPath());
+  return path.join(root, 'README.md');
+}
+
+async function showAbout() {
+  const runtime = runtimeManager?.initialized ? await runtimeManager.getStatus().catch(() => null) : null;
+  const manifest = (() => {
+    try { return JSON.parse(fs.readFileSync(path.join(runtimeManager.runtimeRoot, 'runtime-manifest.json'), 'utf8')); } catch { return {}; }
+  })();
+  const bundled = (name) => manifest.runtimes?.find((entry) => entry.name === name)?.version;
+  manifest.phpVersion = bundled('php');
+  manifest.mariadbVersion = bundled('mariadb');
+  await dialog.showMessageBox(mainWindow, {
+    type: 'none',
+    title: 'About Brain Press',
+    message: `Brain Press ${app.getVersion()}`,
+    detail: [
+      'Brain Press by Muhammad Wasif',
+      'Pull WordPress sites from cPanel, work on them locally, and push them back safely.',
+      '',
+      `PHP ${runtime?.php?.version || manifest.phpVersion || '—'} · MariaDB ${manifest.mariadbVersion || '—'} · WordPress ${manifest.wordpressVersion || '—'}`,
+      `Electron ${process.versions.electron} · Chromium ${process.versions.chrome} · Node.js ${process.versions.node}`,
+      '',
+      'Open source under the MIT License. Bundled runtimes keep their own licenses.'
+    ].join('\n'),
+    buttons: ['OK'],
+    noLink: true
+  });
+}
+
+function setTheme(themeId) {
+  state.theme = normalizeTheme(themeId);
+  saveState();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const theme = themeById(state.theme);
+    mainWindow.setBackgroundColor(theme.background);
+    mainWindow.setTitleBarOverlay(titleBarOverlay(theme.id));
+    mainWindow.webContents.send('brainpress:theme', theme.id);
+  }
+  updateMenu();
+  return state.theme;
+}
+
+function updateMenu() {
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate({
+    context: menuContext,
+    theme: normalizeTheme(state.theme),
+    themes: THEMES,
+    isDev: !app.isPackaged,
+    send: sendCommand,
+    actions: {
+      quit: () => app.quit(),
+      setTheme,
+      openWorkspace: () => openInShell(state.workspacePath),
+      openDocs: () => shell.openPath(docsPath()),
+      openLogs: () => openInShell(runtimeManager.paths.logs),
+      openData: () => openInShell(runtimeManager.paths.root),
+      about: () => showAbout()
+    }
+  })));
 }
 
 function sendProgress(operation, event) {
@@ -140,6 +276,51 @@ function linkProjects(account, discovery) {
 
 function registerHandlers() {
   ipcMain.handle('app:get-state', publicState);
+
+  // --- Window chrome: title bar menus, context menus, theme, status
+  ipcMain.on('settings:theme-sync', (event) => { event.returnValue = normalizeTheme(state.theme); });
+  ipcMain.handle('settings:set-theme', (_event, themeId) => setTheme(String(themeId || '')));
+  ipcMain.handle('app:info', () => ({ version: app.getVersion(), themes: THEMES.map(({ id, label, description, mode }) => ({ id, label, description, mode })) }));
+
+  ipcMain.handle('menu:popup', (_event, name, x, y) => {
+    const item = Menu.getApplicationMenu()?.getMenuItemById(MENU_IDS[name]);
+    if (!item?.submenu) return;
+    item.submenu.popup({ window: mainWindow, x: Math.round(Number(x) || 0), y: Math.round(Number(y) || TITLE_BAR_HEIGHT) });
+  });
+
+  ipcMain.handle('menu:context', (_event, context) => {
+    const site = context?.site && typeof context.site === 'object'
+      ? { id: String(context.site.id || ''), running: Boolean(context.site.running), linked: Boolean(context.site.linked) }
+      : null;
+    menuContext = { view: ['accounts', 'sites', 'settings'].includes(context?.view) ? context.view : 'accounts', site };
+    updateMenu();
+  });
+
+  ipcMain.handle('menu:site', (_event, siteId, x, y) => {
+    const site = state.sites.find((entry) => entry.id === siteId);
+    if (!site) return;
+    const running = runtimeManager.php.getSiteStatus(site.id).running;
+    const position = Number.isFinite(x) && Number.isFinite(y) ? { x: Math.round(x), y: Math.round(y) } : {};
+    Menu.buildFromTemplate(buildSiteContextTemplate({ id: site.id, running, linked: Boolean(site.remote) }, sendCommand)).popup({ window: mainWindow, ...position });
+  });
+
+  ipcMain.handle('runtime:status', async () => {
+    if (!runtimeManager?.initialized) return { database: { running: false }, starting: true };
+    // Polled every few seconds, so it checks the process without running a query.
+    const server = runtimeManager.database.server;
+    return { database: { running: Boolean(server && server.exitCode === null), port: runtimeManager.database.port || null } };
+  });
+
+  ipcMain.handle('database:start', async () => {
+    await runtimeManager.initialize();
+    await runtimeManager.database.start();
+    return { running: true, port: runtimeManager.database.port };
+  });
+
+  ipcMain.handle('workspace:open', async () => {
+    const error = await openInShell(state.workspacePath);
+    if (error) throw new Error(error);
+  });
 
   ipcMain.handle('workspace:choose', async () => {
     const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'createDirectory'] });
@@ -353,6 +534,7 @@ if (!migrationBlocked) app.whenReady().then(() => {
     getAccounts: () => state.accounts,
     logger: { info: (...args) => runtimeManager.logger?.info(...args), warn: (...args) => runtimeManager.logger?.warn(...args) }
   });
+  updateMenu();
   runtimeManager.initialize()
     .then(() => retireLegacyConnections())
     .catch((error) => runtimeManager.logger?.error?.('runtime-initialize-failed', { message: error.message }));

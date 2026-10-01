@@ -1,6 +1,51 @@
 const bridge = window.brainpress;
 const $ = (selector, root = document) => root.querySelector(selector);
 
+// Applied before the first paint, so the window never flashes another theme.
+document.documentElement.dataset.theme = bridge.initialTheme || 'modern-dark';
+
+// Lucide-style line icons (24×24, stroked), drawn inline so no files are fetched.
+const ICON_PATHS = {
+  brain: '<path d="M12 5a3 3 0 0 0-5.6-1.5A3.5 3.5 0 0 0 3 7.5a3.5 3.5 0 0 0 .6 5A3.5 3.5 0 0 0 7 19a3 3 0 0 0 5 1z"/><path d="M12 5a3 3 0 0 1 5.6-1.5A3.5 3.5 0 0 1 21 7.5a3.5 3.5 0 0 1-.6 5A3.5 3.5 0 0 1 17 19a3 3 0 0 1-5 1z"/><path d="M12 5v15"/><path d="M8 10h1.5M14.5 14H16"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+  external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  server: '<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  settings: '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
+  database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/>',
+  branch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  merge: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+  layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+  plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  wordpress: '<circle cx="12" cy="12" r="10"/><path d="M3.5 8.5 8.5 20"/><path d="m6 8 4.5 12L14 10"/><path d="M5 8h4M11 8h4"/><path d="m13.5 8 4 11 2-6.5"/>'
+};
+
+function icon(name) {
+  return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name] || ''}</svg>`;
+}
+
+function hydrateIcons(root = document) {
+  root.querySelectorAll('[data-icon]').forEach((element) => {
+    if (element.dataset.iconDone === element.dataset.icon) return;
+    element.innerHTML = icon(element.dataset.icon);
+    element.dataset.iconDone = element.dataset.icon;
+  });
+}
+
 const ui = {
   sites: $('#sites-list'),
   detail: $('#site-detail'),
@@ -8,6 +53,7 @@ const ui = {
   accounts: $('#accounts-list'),
   accountsEmpty: $('#accounts-empty'),
   projects: $('#projects-panel'),
+  search: $('#search'),
   toast: $('#toast'),
   dialog: $('#action-dialog'),
   dialogForm: $('#action-form'),
@@ -15,16 +61,19 @@ const ui = {
 };
 
 let state = { workspacePath: '', sites: [], accounts: [], runtime: null };
+let appInfo = { version: '', themes: [] };
 let view = 'accounts';
 let selectedSiteId = null;
 let selectedAccountId = null;
-let projectFilter = '';
+let searchQuery = '';
 let showFolders = false;
 let siteBusy = false;
 let gitBusyMessage = '';
 let toastTimer;
+let databaseStatus = { running: false, port: null };
 const discoveries = new Map();
 const SITE_ACTIONS = new Set(['start', 'stop', 'restart']);
+const VIEW_TITLES = { accounts: 'cPanel accounts', sites: 'Local sites', settings: 'Settings' };
 const PUSH_SCOPE_LABELS = {
   database: ['Database', 'Posts, pages, settings, and users. Overwrites the live database.'],
   themes: ['Themes', 'wp-content/themes'],
@@ -158,7 +207,7 @@ ui.dialog.addEventListener('cancel', (event) => {
   closeDialog(null);
 });
 
-function alertDialog(title, message, kicker = 'PLEASE REVIEW') {
+function alertDialog(title, message, kicker = 'Please review') {
   return openDialog({
     kicker,
     title,
@@ -200,27 +249,90 @@ async function runOperation(title, operation) {
 ui.progress.addEventListener('cancel', (event) => event.preventDefault());
 
 // ---------- rendering
+function matchesSearch(...values) {
+  const query = searchQuery.trim().toLowerCase();
+  return !query || values.some((value) => String(value || '').toLowerCase().includes(query));
+}
+
+function visibleSites() {
+  return (state.sites || []).filter((site) => matchesSearch(site.name, site.slug, site.remote?.path, site.remote?.url));
+}
+
 function render() {
   const sites = state.sites || [];
   const accounts = state.accounts || [];
+  const running = sites.filter((site) => site.running).length;
+  const linked = sites.filter((site) => site.remote).length;
   $('#nav-site-count').textContent = sites.length;
   $('#nav-account-count').textContent = accounts.length;
-  $('#heading-site-count').textContent = String(sites.length).padStart(2, '0');
-  $('#heading-account-count').textContent = String(accounts.length).padStart(2, '0');
-  $('#total-sites').textContent = sites.length;
-  $('#running-sites').textContent = sites.filter((site) => site.running).length;
-  $('#linked-sites').textContent = sites.filter((site) => site.remote).length;
-  $('#workspace-path').textContent = state.workspacePath || 'Choose a local folder';
+  $('#sites-summary').textContent = `${sites.length} site${sites.length === 1 ? '' : 's'} · ${running} running · ${linked} linked to cPanel`;
   const runtime = state.runtime;
   $('#runtime-label').textContent = runtime?.php?.valid
-    ? `PHP ${runtime.php.version}${runtime.wpcli ? ' · WP-CLI' : ''} ready`
-    : 'Runtime needs setup';
-  document.querySelectorAll('[data-view]').forEach((button) => button.classList.toggle('is-active', button.dataset.view === view));
-  $('#view-accounts').hidden = view !== 'accounts';
-  $('#view-sites').hidden = view !== 'sites';
-  $('#breadcrumb-view').textContent = view === 'accounts' ? 'cPanel accounts' : 'Local sites';
+    ? `PHP ${runtime.php.version}${runtime.wpcli ? ' · WP-CLI' : ''}`
+    : runtime?.error || 'Runtime needs setup';
+  $('#status-runtime').classList.toggle('is-ok', Boolean(runtime?.php?.valid));
+  $('#status-workspace').textContent = state.workspacePath || '';
+  $('#status-workspace').title = state.workspacePath ? `Workspace: ${state.workspacePath}` : '';
+  const ticker = `${sites.length} SITES ✦ ${running} RUNNING ✦ ${accounts.length} CPANEL ACCOUNTS ✦ MARIADB ${databaseStatus.running ? 'Online' : 'IDLE'} ✦ BRAIN PRESS ${appInfo.version || ''} ✦ `;
+  $('#ticker-a').textContent = ticker;
+  $('#ticker-b').textContent = ticker;
+
+  document.querySelectorAll('.nav-item[data-view]').forEach((button) => button.classList.toggle('is-active', button.dataset.view === view));
+  for (const name of Object.keys(VIEW_TITLES)) $(`#view-${name}`).hidden = view !== name;
+  ui.search.placeholder = view === 'accounts' ? 'Search projects' : 'Search sites';
+  ui.search.disabled = view === 'settings';
+  renderTitle();
+  renderSidebarSites();
   renderAccounts();
   renderSites();
+  renderToolbar();
+  if (view === 'settings') renderSettings();
+  syncMenuContext();
+}
+
+function renderTitle() {
+  $('#title-view').textContent = VIEW_TITLES[view];
+  const site = view === 'sites' ? selectedSite() : null;
+  $('#title-site').textContent = site ? site.name : '';
+  document.title = site ? `${site.name} · Brain Press` : `${VIEW_TITLES[view]} · Brain Press`;
+}
+
+function renderSidebarSites() {
+  $('#sidebar-sites').innerHTML = (state.sites || []).map((site) => `
+    <button class="sidebar-site${site.id === selectedSiteId && view === 'sites' ? ' is-active' : ''}" data-sidebar-site="${escapeHtml(site.id)}" type="button" title="${escapeHtml(site.name)}">
+      <span class="run-dot${site.running ? ' is-running' : ''}"></span><span class="sidebar-site-name">${escapeHtml(site.name)}</span>
+    </button>`).join('');
+}
+
+function renderToolbar() {
+  const site = selectedSite();
+  const tools = $('#site-tools');
+  tools.classList.toggle('is-disabled', !site);
+  const toggle = $('[data-tool="toggle"]', tools);
+  toggle.innerHTML = site?.running ? `${icon('stop')}<span>Stop</span>` : `${icon('play')}<span>Start</span>`;
+  toggle.title = site?.running ? 'Stop site (Shift+F5)' : 'Start site (F5)';
+  toggle.disabled = !site || siteBusy;
+  $('[data-tool="open"]', tools).disabled = !site?.running;
+  $('[data-tool="push"]', tools).disabled = !site?.remote || !accountForSite(site);
+  $('#toolbar-site').textContent = site ? site.name : 'No site selected';
+  renderDatabasePill();
+}
+
+function renderDatabasePill() {
+  const pill = $('#db-pill');
+  pill.classList.toggle('is-running', databaseStatus.running);
+  $('#db-label').textContent = databaseStatus.running ? `MariaDB :${databaseStatus.port}` : 'MariaDB stopped';
+  pill.title = databaseStatus.running ? `Local MariaDB is running on port ${databaseStatus.port}` : 'Local MariaDB is stopped. It starts with the first site; click to start it now.';
+}
+
+let lastMenuContext = '';
+function syncMenuContext() {
+  const site = selectedSite();
+  const context = { view, site: site ? { id: site.id, running: Boolean(site.running), linked: Boolean(site.remote && accountForSite(site)) } : null };
+  const serialized = JSON.stringify(context);
+  if (serialized === lastMenuContext) return;
+  lastMenuContext = serialized;
+  bridge.setMenuContext(context).catch(() => {});
 }
 
 function renderAccounts() {
@@ -231,9 +343,9 @@ function renderAccounts() {
     const count = discovery?.data ? discovery.data.projects.filter((project) => project.wordpress).length : null;
     return `
     <button class="account-row${account.id === selectedAccountId ? ' is-selected' : ''}" data-account-id="${escapeHtml(account.id)}" type="button">
-      <span class="account-tile" aria-hidden="true">cP</span>
-      <span class="account-text"><strong>${escapeHtml(account.label)}</strong><small>${escapeHtml(account.username)}@${escapeHtml(account.host)}${account.port !== 22 ? `:${escapeHtml(account.port)}` : ''}</small></span>
-      <span class="account-meta">${count === null ? (account.hostKeyFingerprint ? 'Verified' : 'New') : `${count} site${count === 1 ? '' : 's'}`}</span>
+      <span class="tile account-tile">${icon('server')}</span>
+      <span class="row-text"><strong>${escapeHtml(account.label)}</strong><small>${escapeHtml(account.username)}@${escapeHtml(account.host)}${account.port !== 22 ? `:${escapeHtml(account.port)}` : ''}</small></span>
+      <span class="badge">${count === null ? (account.hostKeyFingerprint ? 'Verified' : 'New') : `${count} site${count === 1 ? '' : 's'}`}</span>
     </button>`;
   }).join('');
   renderProjects();
@@ -242,135 +354,147 @@ function renderAccounts() {
 function renderProjects() {
   const account = selectedAccount();
   if (!account) {
-    ui.projects.innerHTML = '<div class="detail-empty"><span class="detail-empty-mark" aria-hidden="true">◌</span><h3>No account selected.</h3><p>Add a cPanel account to see the WordPress projects inside public_html.</p></div>';
+    ui.projects.innerHTML = `<div class="detail-empty">${icon('server')}<h3>No account selected</h3><p>Add a cPanel account to see the WordPress projects inside public_html.</p></div>`;
     return;
   }
   const discovery = discoveries.get(account.id) || { status: 'idle' };
   const head = `
-    <div class="projects-head">
-      <div><h3>${escapeHtml(account.label)}</h3><small>${escapeHtml(account.username)}@${escapeHtml(account.host)} · scanning ${escapeHtml(account.webRoots.join(', '))}</small></div>
-      <div class="detail-actions">
-        <button class="text-button" data-account-action="rescan" type="button"${discovery.status === 'loading' ? ' disabled' : ''}>↻ Rescan</button>
-        <button class="text-button" data-account-action="edit" type="button">Edit</button>
-        <button class="text-button danger-text" data-account-action="remove" type="button">Remove</button>
+    <div class="panel-title">
+      <div><h2>${escapeHtml(account.label)}</h2><small class="selectable">${escapeHtml(account.username)}@${escapeHtml(account.host)} · scanning ${escapeHtml(account.webRoots.join(', '))}</small></div>
+      <div class="panel-actions">
+        <button class="button button-quiet button-small" data-account-action="rescan" type="button"${discovery.status === 'loading' ? ' disabled' : ''}>${icon('refresh')}Rescan</button>
+        <button class="button button-quiet button-small" data-account-action="edit" type="button">Edit</button>
+        <button class="button button-ghost button-small danger-text" data-account-action="remove" type="button">Remove</button>
       </div>
     </div>`;
   if (discovery.status === 'loading') {
-    ui.projects.innerHTML = `${head}<div class="projects-status"><span class="spinner" aria-hidden="true"></span>Connecting and scanning folders…</div>`;
+    ui.projects.innerHTML = `${head}<div class="panel-status"><span class="spinner" aria-hidden="true"></span>Connecting and scanning folders…</div>`;
     return;
   }
   if (discovery.status === 'error') {
-    ui.projects.innerHTML = `${head}<div class="projects-status is-error"><p>${escapeHtml(discovery.error)}</p><button class="button button-quiet" data-account-action="rescan" type="button">Try again</button></div>`;
+    ui.projects.innerHTML = `${head}<div class="panel-status is-error"><p>${escapeHtml(discovery.error)}</p><button class="button button-quiet" data-account-action="rescan" type="button">Try again</button></div>`;
     return;
   }
   if (discovery.status !== 'ready') {
-    ui.projects.innerHTML = `${head}<div class="projects-status"><p>Scan this account to list its WordPress projects.</p><button class="button button-primary" data-account-action="rescan" type="button">Scan now</button></div>`;
+    ui.projects.innerHTML = `${head}<div class="panel-status"><p>Scan this account to list its WordPress projects.</p><button class="button button-primary" data-account-action="rescan" type="button">Scan now</button></div>`;
     return;
   }
-  const filter = projectFilter.trim().toLowerCase();
   const all = discovery.data.projects;
   const projects = all
     .filter((project) => showFolders || project.wordpress)
-    .filter((project) => !filter || project.path.toLowerCase().includes(filter))
+    .filter((project) => matchesSearch(project.path, project.localSiteName))
     .sort((a, b) => Number(b.wordpress) - Number(a.wordpress) || a.path.localeCompare(b.path, undefined, { numeric: true }));
   const wordpressCount = all.filter((project) => project.wordpress).length;
   const missing = discovery.data.missingRoots.length
     ? `<p class="inline-warning">Not found on the server: ${escapeHtml(discovery.data.missingRoots.join(', '))}</p>` : '';
   ui.projects.innerHTML = `${head}
-    <div class="projects-toolbar">
-      <input id="project-filter" type="search" placeholder="Filter ${wordpressCount} WordPress site${wordpressCount === 1 ? '' : 's'}…" value="${escapeHtml(projectFilter)}" aria-label="Filter projects" />
+    <div class="panel-toolbar">
+      <span class="toolbar-note">${wordpressCount} WordPress site${wordpressCount === 1 ? '' : 's'} · scanned ${escapeHtml(formatDate(discovery.data.scannedAt))}</span>
       <label class="checkbox-inline"><input id="show-folders" type="checkbox"${showFolders ? ' checked' : ''} /> Show other folders</label>
-      <span class="toolbar-note">Scanned ${escapeHtml(formatDate(discovery.data.scannedAt))}</span>
     </div>
     ${missing}
-    <div class="projects-table-head"><span>PROJECT</span><span>WORDPRESS</span><span>LOCAL COPY</span><span></span></div>
+    <div class="table-head projects-table-head"><span>Project</span><span>WordPress</span><span>Local copy</span><span></span></div>
     <div class="projects-list">${projects.map((project) => `
       <div class="project-row${project.wordpress ? '' : ' is-folder'}">
-        <span class="project-name"><strong>${escapeHtml(project.name)}${project.isRoot ? ' <em>(root)</em>' : ''}</strong><small>${escapeHtml(project.path)}</small></span>
-        <span>${project.wordpress ? escapeHtml(project.version || 'Unknown') : '<span class="muted">Not WordPress</span>'}</span>
+        <span class="row-text"><strong>${escapeHtml(project.name)}${project.isRoot ? ' <em>(root)</em>' : ''}</strong><small class="selectable">${escapeHtml(project.path)}</small></span>
+        <span>${project.wordpress ? `<span class="badge">${escapeHtml(project.version || 'Unknown')}</span>` : '<span class="muted">Not WordPress</span>'}</span>
         <span>${project.localSiteId ? `<button class="link-button" data-open-site="${escapeHtml(project.localSiteId)}" type="button">${escapeHtml(project.localSiteName)} ↗</button>` : '<span class="muted">—</span>'}</span>
         <span class="row-actions">${project.wordpress && project.configLocation !== 'none'
-          ? `<button class="button button-small" data-pull-path="${escapeHtml(project.path)}" type="button">${project.localSiteId ? 'Pull again' : 'Pull'}</button>`
+          ? `<button class="button button-small${project.localSiteId ? ' button-quiet' : ' button-primary'}" data-pull-path="${escapeHtml(project.path)}" type="button">${icon('download')}${project.localSiteId ? 'Pull again' : 'Pull'}</button>`
           : project.wordpress ? '<span class="muted" title="wp-config.php was not found">No wp-config</span>' : ''}</span>
-      </div>`).join('') || '<div class="projects-status"><p>No projects match this filter.</p></div>'}
+      </div>`).join('') || `<div class="panel-status"><p>${searchQuery ? 'No projects match your search.' : 'No WordPress projects were found.'}</p></div>`}
     </div>`;
 }
 
 function renderSites() {
-  const sites = state.sites || [];
-  ui.empty.hidden = sites.length > 0;
+  const sites = visibleSites();
+  ui.empty.hidden = (state.sites || []).length > 0;
   ui.sites.innerHTML = sites.map((site) => {
     const account = accountForSite(site);
     const lastSync = site.remote?.lastPushedAt || site.remote?.pulledAt || site.createdAt;
     return `
-    <button class="site-row${site.id === selectedSiteId ? ' is-selected' : ''}" data-site-id="${escapeHtml(site.id)}" type="button" aria-label="Select ${escapeHtml(site.name)}">
-      <span class="site-name-wrap"><span class="site-tile">W</span><span><span class="site-name">${escapeHtml(site.name)}</span><span class="site-path">${escapeHtml(site.slug)}</span></span></span>
-      <span class="status-pill${site.running ? ' running' : ''}">${site.running ? 'Running' : 'Stopped'}</span>
+    <div class="site-row${site.id === selectedSiteId ? ' is-selected' : ''}" data-site-id="${escapeHtml(site.id)}" role="option" aria-selected="${site.id === selectedSiteId}">
+      <span class="site-name-wrap"><span class="tile site-tile">${icon('wordpress')}</span><span class="row-text"><strong>${escapeHtml(site.name)}</strong><small>localhost:${escapeHtml(site.port)}</small></span></span>
+      <span><span class="status-pill${site.running ? ' running' : ''}"><span class="run-dot${site.running ? ' is-running' : ''}"></span>${site.running ? 'Running' : 'Stopped'}</span></span>
       <span class="remote-state${site.remote ? ' linked' : ''}">${site.remote ? `${escapeHtml(account?.label || site.remote.host)} · ${escapeHtml(site.remote.path.split('/').pop())}` : 'Local only'}</span>
-      <span class="last-opened">${escapeHtml(formatDate(lastSync))}</span><span class="row-more" aria-hidden="true">···</span>
-    </button>`;
-  }).join('');
+      <span class="last-opened">${escapeHtml(formatDate(lastSync))}</span>
+    </div>`;
+  }).join('') || ((state.sites || []).length ? '<div class="panel-status"><p>No sites match your search.</p></div>' : '');
   renderDetail();
 }
 
 function renderRemoteSection(site) {
   if (!site.remote) {
-    return `<div class="detail-section"><div class="detail-section-title"><strong>cPanel</strong><span>LOCAL ONLY</span></div>
-      <p class="detail-note">This site was created locally. Pull a project from a cPanel account to get a site you can push back.</p></div>`;
+    return `<section class="detail-section"><div class="section-title"><strong>${icon('server')}cPanel</strong><span class="badge">Local only</span></div>
+      <p class="detail-note">This site was created locally. Pull a project from a cPanel account to get a site you can push back.</p></section>`;
   }
   const account = accountForSite(site);
   const history = (site.remote.history || []).slice(0, 6).map((entry) => `
     <li><span class="history-type type-${escapeHtml(entry.type)}">${escapeHtml(entry.type)}</span>
       <span class="history-text">${escapeHtml(entry.message || '')}<small>${escapeHtml(formatDate(entry.at))}</small></span>
       ${entry.remoteBackup ? `<button class="link-button" data-restore="${escapeHtml(entry.remoteBackup)}" type="button" title="Put the server back to how it was before this ${escapeHtml(entry.type)}">Restore</button>` : ''}</li>`).join('');
-  return `<div class="detail-section"><div class="detail-section-title"><strong>cPanel</strong><span>${account ? 'LINKED' : 'ACCOUNT MISSING'}</span></div>
+  return `<section class="detail-section"><div class="section-title"><strong>${icon('server')}cPanel</strong><span class="badge${account ? ' badge-accent' : ' badge-warning'}">${account ? 'Linked' : 'Account missing'}</span></div>
     ${account ? '' : `<p class="inline-warning">Add the cPanel account ${escapeHtml(site.remote.username)}@${escapeHtml(site.remote.host)} again to push or refresh.</p>`}
-    <dl class="remote-facts">
+    <dl class="facts">
       <dt>Account</dt><dd>${escapeHtml(account?.label || `${site.remote.username}@${site.remote.host}`)}</dd>
-      <dt>Folder</dt><dd>${escapeHtml(site.remote.path)}</dd>
+      <dt>Folder</dt><dd class="selectable">${escapeHtml(site.remote.path)}</dd>
       <dt>Live URL</dt><dd><button class="link-button" data-action="open-live" type="button">${escapeHtml(site.remote.url)} ↗</button></dd>
       <dt>Pulled</dt><dd>${escapeHtml(formatDate(site.remote.pulledAt))}</dd>
       <dt>Pushed</dt><dd>${escapeHtml(formatDate(site.remote.lastPushedAt))}</dd>
     </dl>
-    <div class="remote-actions">
-      <button class="button button-primary button-small" data-action="push" type="button"${account ? '' : ' disabled'}>Push to cPanel…</button>
-      <button class="button button-quiet button-small" data-action="refresh" type="button"${account ? '' : ' disabled'}>Refresh from cPanel…</button>
+    <div class="panel-actions">
+      <button class="button button-primary button-small" data-action="push" type="button"${account ? '' : ' disabled'}>${icon('upload')}Push to cPanel…</button>
+      <button class="button button-quiet button-small" data-action="refresh" type="button"${account ? '' : ' disabled'}>${icon('download')}Refresh from cPanel…</button>
     </div>
-    ${history ? `<ol class="history-list">${history}</ol>` : ''}
-  </div>`;
+    ${history ? `<div class="subsection-label">${icon('history')}History</div><ol class="history-list">${history}</ol>` : ''}
+  </section>`;
 }
 
 function renderGitSection(site) {
   if (!site.gitRepository) {
-    return `<details class="detail-section addon"><summary><strong>Git</strong><span>ADD-ON · OFF</span></summary>
+    return `<details class="detail-section addon"><summary><strong>${icon('branch')}Git</strong><span class="badge">Add-on · off</span></summary>
       <p class="detail-note">Optional version control for this site's files. Pushing to cPanel does not need Git.</p>
       <button class="button button-quiet button-small" data-action="git-enable" type="button">Enable Git for this site</button></details>`;
   }
-  return `<details class="detail-section addon" id="git-details"><summary><strong>Git</strong><span>ADD-ON · ${site.gitConnected ? 'REMOTE CONNECTED' : 'LOCAL'}</span></summary>
-    <form class="git-form" id="git-form"><input name="remote" type="text" inputmode="url" placeholder="HTTPS, ssh://, or git@host:path" aria-label="Git remote URL" /><button type="submit">Connect</button></form>
+  return `<details class="detail-section addon" id="git-details"><summary><strong>${icon('branch')}Git</strong><span class="badge">${site.gitConnected ? 'Remote connected' : 'Local'}</span></summary>
+    <form class="inline-form" id="git-form"><input name="remote" type="text" inputmode="url" placeholder="HTTPS, ssh://, or git@host:path" aria-label="Git remote URL" /><button class="button button-quiet button-small" type="submit">Connect</button></form>
     <div class="git-activity" id="git-activity" role="status" aria-live="polite"${gitBusyMessage ? '' : ' hidden'}><span class="git-activity-track" role="progressbar" aria-label="Git operation in progress"><span></span></span><span class="git-activity-label">${escapeHtml(gitBusyMessage)}</span></div>
-    <pre class="git-output" id="git-output">Open to load Git status.</pre>
-    <div class="git-sync-actions"><button class="text-button" data-git-action data-action="git-status" type="button">↻ Status</button><button class="text-button" data-git-action data-action="git-pull" type="button">↓ Pull</button><button class="text-button" data-git-action data-action="git-push" type="button">↑ Push</button></div>
-    <form class="commit-form" id="commit-form"><input name="message" maxlength="120" placeholder="Describe your changes" aria-label="Commit message" /><button type="submit">Commit</button></form>
+    <pre class="git-output selectable" id="git-output">Open to load Git status.</pre>
+    <div class="panel-actions"><button class="button button-ghost button-small" data-git-action data-action="git-status" type="button">${icon('refresh')}Status</button><button class="button button-ghost button-small" data-git-action data-action="git-pull" type="button">${icon('download')}Pull</button><button class="button button-ghost button-small" data-git-action data-action="git-push" type="button">${icon('upload')}Push</button></div>
+    <form class="inline-form" id="commit-form"><input name="message" maxlength="120" placeholder="Describe your changes" aria-label="Commit message" /><button class="button button-quiet button-small" type="submit">Commit</button></form>
   </details>`;
 }
 
 function renderDetail() {
   const site = selectedSite();
   if (!site) {
-    ui.detail.innerHTML = '<div class="detail-empty"><span class="detail-empty-mark" aria-hidden="true">↗</span><h3>A little room to focus.</h3><p>Select a site to run it, push it to cPanel, or refresh it from the server.</p></div>';
+    ui.detail.innerHTML = `<div class="detail-empty">${icon('layers')}<h3>No site selected</h3><p>Select a site to run it, push it to cPanel, or refresh it from the server.</p></div>`;
     return;
   }
   const gitWasOpen = $('#git-details')?.open;
+  const scrollTop = ui.detail.scrollTop;
   ui.detail.innerHTML = `
-    <div class="detail-head"><div class="detail-title"><span class="site-tile">W</span><div><h3>${escapeHtml(site.name)}</h3><small>${site.running ? 'Local site is running' : 'Local site is stopped'}</small></div></div><div class="detail-actions"><button class="small-icon-button" data-action="folder" title="Open site folder" aria-label="Open site folder">▱</button><button class="small-icon-button" data-action="${site.running ? 'stop' : 'start'}" title="${site.running ? 'Stop site' : 'Start site'}" aria-label="${site.running ? 'Stop site' : 'Start site'}">${site.running ? '■' : '▶'}</button><button class="small-icon-button" data-action="restart" title="Restart site" aria-label="Restart site">↻</button></div></div>
-    <div class="site-url"><span>LOCAL URL</span><span>${escapeHtml(siteUrl(site).replace(/^https?:\/\//, ''))}</span><button data-action="open-url" type="button">Open ↗</button></div>
-    <div class="detail-meta"><span>WordPress / PHP</span><strong>${escapeHtml(site.wordpressVersion || 'Unknown')} / ${escapeHtml(site.phpVersion || 'Bundled')}</strong></div>
+    <div class="detail-head">
+      <div class="detail-title"><span class="tile site-tile">${icon('wordpress')}</span><div><h2>${escapeHtml(site.name)}</h2><small><span class="run-dot${site.running ? ' is-running' : ''}"></span>${site.running ? 'Running' : 'Stopped'}</small></div></div>
+      <div class="icon-actions">
+        <button class="icon-button" data-action="${site.running ? 'stop' : 'start'}" type="button" title="${site.running ? 'Stop site (Shift+F5)' : 'Start site (F5)'}" aria-label="${site.running ? 'Stop site' : 'Start site'}">${icon(site.running ? 'stop' : 'play')}</button>
+        <button class="icon-button" data-action="restart" type="button" title="Restart site" aria-label="Restart site"${site.running ? '' : ' disabled'}>${icon('refresh')}</button>
+        <button class="icon-button" data-action="folder" type="button" title="Open site folder (Ctrl+E)" aria-label="Open site folder">${icon('folder')}</button>
+        <button class="icon-button" data-action="more" type="button" title="More actions" aria-label="More actions">${icon('more')}</button>
+      </div>
+    </div>
+    <div class="url-bar"><span class="url-label">Local</span><span class="url-value selectable">${escapeHtml(siteUrl(site).replace(/^https?:\/\//, ''))}</span><button class="button button-quiet button-small" data-action="open-url" type="button"${site.running ? '' : ' disabled'}>${icon('external')}Open</button></div>
+    <div class="stat-grid">
+      <div class="stat"><span class="stat-label">WordPress</span><strong>${escapeHtml(site.wordpressVersion || 'Unknown')}</strong></div>
+      <div class="stat"><span class="stat-label">PHP</span><strong>${escapeHtml(site.phpVersion || 'Bundled')}</strong></div>
+      <div class="stat"><span class="stat-label">Port</span><strong>${escapeHtml(site.port)}</strong></div>
+    </div>
     ${renderRemoteSection(site)}
-    <div class="detail-section"><div class="detail-section-title"><strong>Local database</strong><span>${escapeHtml(site.database?.name || '')}</span></div>
-      <div class="remote-actions"><button class="text-button" data-action="db-export" type="button">↓ Export…</button><button class="text-button" data-action="db-import" type="button">↑ Import…</button><button class="text-button" data-action="backups" type="button">Local backups</button></div></div>
+    <section class="detail-section"><div class="section-title"><strong>${icon('database')}Local database</strong><span class="badge selectable">${escapeHtml(site.database?.name || '')}</span></div>
+      <div class="panel-actions"><button class="button button-ghost button-small" data-action="db-export" type="button">${icon('download')}Export…</button><button class="button button-ghost button-small" data-action="db-import" type="button">${icon('upload')}Import…</button><button class="button button-ghost button-small" data-action="backups" type="button">${icon('history')}Local backups</button></div></section>
     ${renderGitSection(site)}
-    <div class="detail-section danger-zone"><button class="text-button danger-text" data-action="delete" type="button">Delete this local site…</button></div>`;
+    <section class="detail-section danger-zone"><button class="button button-ghost button-small danger-text" data-action="delete" type="button">${icon('trash')}Delete this local site…</button></section>`;
+  ui.detail.scrollTop = scrollTop;
   const details = $('#git-details');
   if (details) {
     if (gitWasOpen) {
@@ -383,9 +507,28 @@ function renderDetail() {
   updateSiteActivity();
 }
 
+function renderSettings() {
+  const current = document.documentElement.dataset.theme;
+  $('#theme-grid').innerHTML = (appInfo.themes || []).map((theme) => `
+    <button class="theme-card${theme.id === current ? ' is-active' : ''}" data-theme-choice="${escapeHtml(theme.id)}" type="button" role="radio" aria-checked="${theme.id === current}">
+      <span class="theme-preview preview-${escapeHtml(theme.id)}"><span></span><span></span><span></span></span>
+      <span class="theme-name">${escapeHtml(theme.label)}${theme.id === current ? icon('check') : ''}</span>
+      <small>${escapeHtml(theme.description)}</small>
+    </button>`).join('');
+  $('#settings-workspace').textContent = state.workspacePath || '—';
+  $('#settings-data').textContent = state.runtime?.dataRoot || '—';
+  $('#settings-about').innerHTML = `
+    <dt>Version</dt><dd>Brain Press ${escapeHtml(appInfo.version)}</dd>
+    <dt>PHP</dt><dd>${escapeHtml(state.runtime?.php?.version || '—')}</dd>
+    <dt>MariaDB</dt><dd>${databaseStatus.running ? `Running on port ${escapeHtml(databaseStatus.port)}` : 'Stopped'}</dd>
+    <dt>Made by</dt><dd>Muhammad Wasif</dd>`;
+}
+
 function updateSiteActivity() {
   ui.detail.querySelectorAll('[data-action="start"], [data-action="stop"], [data-action="restart"]')
-    .forEach((control) => { control.disabled = siteBusy; });
+    .forEach((control) => { control.disabled = siteBusy || (control.dataset.action === 'restart' && !selectedSite()?.running); });
+  const toggle = $('[data-tool="toggle"]');
+  if (toggle) toggle.disabled = siteBusy || !selectedSite();
 }
 
 function updateGitActivity() {
@@ -404,11 +547,35 @@ async function refreshState() {
 }
 
 function setView(next) {
+  if (!VIEW_TITLES[next]) return;
+  if (next !== view) {
+    searchQuery = '';
+    ui.search.value = '';
+  }
   view = next;
   render();
+  $('#content').scrollTop = 0;
   if (view === 'accounts') {
     const account = selectedAccount();
     if (account && !discoveries.has(account.id)) loadProjects(account.id);
+  }
+}
+
+async function applyTheme(themeId) {
+  document.documentElement.dataset.theme = themeId;
+  if (view === 'settings') renderSettings();
+}
+
+async function pollRuntime() {
+  try {
+    const status = await bridge.runtimeStatus();
+    const next = status.database || { running: false };
+    if (next.running !== databaseStatus.running || next.port !== databaseStatus.port) {
+      databaseStatus = next;
+      renderDatabasePill();
+    }
+  } catch {
+    // The next poll tries again.
   }
 }
 
@@ -445,7 +612,7 @@ function wireAccountForm(body) {
 
 async function openAccountDialog(account) {
   const saved = await openDialog({
-    kicker: account ? 'EDIT CPANEL ACCOUNT' : 'NEW CPANEL ACCOUNT',
+    kicker: account ? 'Edit cPanel account' : 'New cPanel account',
     title: account ? `Edit ${account.label}` : 'Connect a cPanel account.',
     body: accountForm(account),
     submitLabel: account ? 'Save changes' : 'Save and connect',
@@ -466,7 +633,7 @@ async function openAccountDialog(account) {
 
 async function confirmTrust(account, fingerprint) {
   return openDialog({
-    kicker: 'VERIFY THE SERVER',
+    kicker: 'Verify the server',
     title: 'Is this your server?',
     submitLabel: 'Trust this server',
     body: `<p class="dialog-text">This is the first time Brain Press connects to <strong>${escapeHtml(account.host)}</strong>. Check that the fingerprint below matches the one your host shows (in WHM, in your host's documentation, or from support). Brain Press will refuse to connect if it ever changes.</p>
@@ -497,7 +664,7 @@ async function loadProjects(accountId) {
 async function removeAccount(account) {
   const linked = state.sites.filter((site) => site.remote && accountForSite(site)?.id === account.id).length;
   const confirmed = await openDialog({
-    kicker: 'REMOVE ACCOUNT',
+    kicker: 'Remove account',
     title: `Remove ${account.label}?`,
     danger: true,
     submitLabel: 'Remove account',
@@ -515,7 +682,7 @@ async function openPullDialog(accountId, remotePath) {
   const account = state.accounts.find((entry) => entry.id === accountId);
   let inspection;
   const request = await openDialog({
-    kicker: 'PULL FROM CPANEL',
+    kicker: 'Pull from cPanel',
     title: `Pull ${remotePath.split('/').pop()}`,
     submitLabel: 'Start pull',
     body: '<div class="projects-status"><span class="spinner" aria-hidden="true"></span>Reading the site on the server…</div>',
@@ -565,9 +732,9 @@ async function openPullDialog(accountId, remotePath) {
     }
     setView('sites');
     notify('Pulled. Start the site to open it in your browser.');
-    if (result.warnings?.length) alertDialog('Pulled with notes', result.warnings.join('\n'), 'PULL COMPLETE');
+    if (result.warnings?.length) alertDialog('Pulled with notes', result.warnings.join('\n'), 'Pull complete');
   } catch (error) {
-    alertDialog('The pull did not finish', error.message, 'PULL FAILED');
+    alertDialog('The pull did not finish', error.message, 'Pull failed');
   }
 }
 
@@ -575,7 +742,7 @@ async function openPullDialog(accountId, remotePath) {
 async function openPushDialog(site) {
   let preview;
   const options = await openDialog({
-    kicker: 'PUSH TO CPANEL',
+    kicker: 'Push to cPanel',
     title: `Push ${site.name}`,
     submitLabel: 'Back up server and push',
     danger: true,
@@ -625,15 +792,15 @@ async function openPushDialog(site) {
     applyState(result);
     render();
     notify(`Pushed. Server backup ${result.backup} can be restored from the site's history.`);
-    if (result.warnings?.length) alertDialog('Pushed with notes', result.warnings.join('\n'), 'PUSH COMPLETE');
+    if (result.warnings?.length) alertDialog('Pushed with notes', result.warnings.join('\n'), 'Push complete');
   } catch (error) {
-    alertDialog('The push did not finish', `${error.message}\n\nIf the server was partly updated, use Restore in the site's history.`, 'PUSH FAILED');
+    alertDialog('The push did not finish', `${error.message}\n\nIf the server was partly updated, use Restore in the site's history.`, 'Push failed');
   }
 }
 
 async function openRefreshDialog(site) {
   const options = await openDialog({
-    kicker: 'REFRESH FROM CPANEL',
+    kicker: 'Refresh from cPanel',
     title: `Replace your local copy of ${site.name}?`,
     submitLabel: 'Refresh local copy',
     danger: true,
@@ -648,14 +815,14 @@ async function openRefreshDialog(site) {
     render();
     notify('Local copy refreshed from the server.');
   } catch (error) {
-    alertDialog('The refresh did not finish', `${error.message}\n\nYour previous local database is in Local backups.`, 'REFRESH FAILED');
+    alertDialog('The refresh did not finish', `${error.message}\n\nYour previous local database is in Local backups.`, 'Refresh failed');
   }
 }
 
 async function openRestoreDialog(site, backupId) {
   const confirmation = site.remote.path.split('/').pop();
   const confirmed = await openDialog({
-    kicker: 'RESTORE SERVER BACKUP',
+    kicker: 'Restore server backup',
     title: `Put the server back to ${backupId}?`,
     danger: true,
     submitLabel: 'Restore on the server',
@@ -672,13 +839,13 @@ async function openRestoreDialog(site, backupId) {
     render();
     notify('Server restored.');
   } catch (error) {
-    alertDialog('The restore did not finish', error.message, 'RESTORE FAILED');
+    alertDialog('The restore did not finish', error.message, 'Restore failed');
   }
 }
 
 async function openDeleteDialog(site) {
   const confirmed = await openDialog({
-    kicker: 'DELETE LOCAL SITE',
+    kicker: 'Delete local site',
     title: `Delete ${site.name} from this computer?`,
     danger: true,
     submitLabel: 'Delete local site',
@@ -694,7 +861,7 @@ async function openDeleteDialog(site) {
 
 async function openCreateDialog() {
   const created = await openDialog({
-    kicker: 'NEW BLANK SITE',
+    kicker: 'New blank site',
     title: 'Give your site a name.',
     submitLabel: 'Create site',
     body: `<p class="dialog-text">A fresh WordPress install is created in ${escapeHtml(state.workspacePath)}. To work on a live site instead, pull it from a cPanel account.</p>
@@ -732,7 +899,11 @@ async function loadGitStatus(siteId) {
 }
 
 // ---------- actions
-async function runSiteAction(action, target) {
+async function runSiteAction(action, target, siteId = selectedSiteId) {
+  if (siteId && siteId !== selectedSiteId) {
+    selectedSiteId = siteId;
+    render();
+  }
   const site = selectedSite();
   if (!site) return;
   const lifecycle = SITE_ACTIONS.has(action);
@@ -744,9 +915,10 @@ async function runSiteAction(action, target) {
   try {
     switch (action) {
       case 'start':
-        notify('Starting the local WordPress environment…');
+        notify(`Starting ${site.name}…`);
         applyState(await bridge.startSite(site.id));
         notify(`${site.name} is running at ${siteUrl(site)}`);
+        pollRuntime();
         break;
       case 'stop':
         applyState(await bridge.stopSite(site.id));
@@ -756,7 +928,14 @@ async function runSiteAction(action, target) {
         applyState(await bridge.restartSite(site.id));
         notify(`${site.name} restarted.`);
         break;
+      case 'toggle': return runSiteAction(site.running ? 'stop' : 'start', target, site.id);
+      case 'more': {
+        const rect = target?.getBoundingClientRect();
+        await bridge.siteContextMenu(site.id, rect?.left, rect?.bottom);
+        return;
+      }
       case 'folder': await bridge.openFolder(site.id); return;
+      case 'open':
       case 'open-url': await bridge.openUrl(site.id); return;
       case 'open-live': await bridge.openLiveUrl(site.id); return;
       case 'push': await openPushDialog(site); return;
@@ -801,21 +980,110 @@ async function runSiteAction(action, target) {
   }
 }
 
-// ---------- events
-document.querySelectorAll('[data-view]').forEach((button) => button.addEventListener('click', () => setView(button.dataset.view)));
-$('#add-account').addEventListener('click', () => openAccountDialog(null));
-$('#new-site').addEventListener('click', openCreateDialog);
-$('#go-pull').addEventListener('click', () => setView('accounts'));
-$('#empty-pull').addEventListener('click', () => setView('accounts'));
-
-document.querySelectorAll('#choose-workspace, #change-folder').forEach((button) => button.addEventListener('click', async () => {
+async function chooseWorkspace() {
   try {
     applyState(await bridge.chooseWorkspace());
     render();
   } catch (error) {
     notify(error.message, true);
   }
+}
+
+function selectSite(siteId, { reveal = true } = {}) {
+  selectedSiteId = siteId;
+  if (view !== 'sites') setView('sites');
+  else render();
+  if (reveal) ui.sites.querySelector(`[data-site-id="${CSS.escape(siteId)}"]`)?.scrollIntoView({ block: 'nearest' });
+}
+
+// Commands come from the application menu, its accelerators, and context menus.
+async function runCommand({ command, siteId }) {
+  if (ui.dialog.open || ui.progress.open) return;
+  if (command.startsWith('view:')) return setView(command.slice(5));
+  if (command.startsWith('site:')) {
+    if (view !== 'sites' && !siteId) setView('sites');
+    return runSiteAction(command.slice(5), null, siteId || selectedSiteId);
+  }
+  switch (command) {
+    case 'new-site': return openCreateDialog();
+    case 'add-account': return openAccountDialog(null);
+    case 'choose-workspace': return chooseWorkspace();
+    case 'find':
+      if (view === 'settings') setView('sites');
+      ui.search.focus();
+      ui.search.select();
+      return undefined;
+    default: return undefined;
+  }
+}
+
+// ---------- events
+bridge.onCommand((payload) => { runCommand(payload).catch((error) => notify(error.message, true)); });
+bridge.onTheme(applyTheme);
+
+document.querySelectorAll('.menubar-item').forEach((button) => button.addEventListener('click', () => {
+  const rect = button.getBoundingClientRect();
+  bridge.popupMenu(button.dataset.menu, rect.left, rect.bottom);
 }));
+
+document.addEventListener('keydown', (event) => {
+  // Alt+F/S/V/H open the title bar menus, as in a native menu bar.
+  if (event.altKey && !event.ctrlKey && !event.shiftKey) {
+    const menu = { f: 'file', s: 'sites', v: 'view', h: 'help' }[event.key.toLowerCase()];
+    if (menu) {
+      event.preventDefault();
+      $(`.menubar-item[data-menu="${menu}"]`).click();
+    }
+    return;
+  }
+  if (event.key === 'Escape' && document.activeElement === ui.search && ui.search.value) {
+    ui.search.value = '';
+    ui.search.dispatchEvent(new Event('input'));
+  }
+});
+
+document.querySelectorAll('.nav-item[data-view]').forEach((button) => button.addEventListener('click', () => setView(button.dataset.view)));
+$('#sidebar-sites').addEventListener('click', (event) => {
+  const item = event.target.closest('[data-sidebar-site]');
+  if (item) selectSite(item.dataset.sidebarSite);
+});
+$('#sidebar-sites').addEventListener('contextmenu', (event) => {
+  const item = event.target.closest('[data-sidebar-site]');
+  if (!item) return;
+  event.preventDefault();
+  selectSite(item.dataset.sidebarSite);
+  bridge.siteContextMenu(item.dataset.sidebarSite, event.clientX, event.clientY);
+});
+
+$('#add-account').addEventListener('click', () => openAccountDialog(null));
+$('#tool-add-account').addEventListener('click', () => openAccountDialog(null));
+$('#new-site').addEventListener('click', openCreateDialog);
+$('#tool-new-site').addEventListener('click', openCreateDialog);
+for (const id of ['#go-pull', '#empty-pull', '#tool-pull']) $(id).addEventListener('click', () => setView('accounts'));
+$('#site-tools').addEventListener('click', (event) => {
+  const tool = event.target.closest('[data-tool]');
+  if (tool && !tool.disabled) runSiteAction(tool.dataset.tool, tool);
+});
+$('#settings-change-workspace').addEventListener('click', chooseWorkspace);
+document.querySelectorAll('[data-command="open-workspace"]').forEach((button) => button.addEventListener('click', () => bridge.openWorkspaceFolder()));
+
+$('#db-pill').addEventListener('click', async () => {
+  if (databaseStatus.running) return;
+  try {
+    notify('Starting MariaDB…');
+    databaseStatus = await bridge.startDatabase();
+    renderDatabasePill();
+    notify('MariaDB is running.');
+  } catch (error) {
+    notify(error.message, true);
+  }
+});
+
+ui.search.addEventListener('input', () => {
+  searchQuery = ui.search.value;
+  if (view === 'accounts') renderProjects();
+  else renderSites();
+});
 
 $('#refresh-sites').addEventListener('click', async () => {
   try {
@@ -830,7 +1098,6 @@ ui.accounts.addEventListener('click', (event) => {
   const row = event.target.closest('[data-account-id]');
   if (!row) return;
   selectedAccountId = row.dataset.accountId;
-  projectFilter = '';
   renderAccounts();
   if (!discoveries.has(selectedAccountId)) loadProjects(selectedAccountId);
 });
@@ -852,20 +1119,7 @@ ui.projects.addEventListener('click', (event) => {
     return;
   }
   const open = event.target.closest('[data-open-site]');
-  if (open) {
-    selectedSiteId = open.dataset.openSite;
-    setView('sites');
-  }
-});
-
-ui.projects.addEventListener('input', (event) => {
-  if (event.target.id !== 'project-filter') return;
-  projectFilter = event.target.value;
-  const position = event.target.selectionStart;
-  renderProjects();
-  const input = $('#project-filter');
-  input.focus();
-  input.setSelectionRange(position, position);
+  if (open) selectSite(open.dataset.openSite);
 });
 
 ui.projects.addEventListener('change', (event) => {
@@ -876,15 +1130,62 @@ ui.projects.addEventListener('change', (event) => {
 
 ui.sites.addEventListener('click', (event) => {
   const row = event.target.closest('[data-site-id]');
+  if (row) selectSite(row.dataset.siteId, { reveal: false });
+});
+ui.sites.addEventListener('dblclick', (event) => {
+  const row = event.target.closest('[data-site-id]');
   if (!row) return;
-  selectedSiteId = row.dataset.siteId;
-  renderSites();
+  const site = state.sites.find((entry) => entry.id === row.dataset.siteId);
+  runSiteAction(site?.running ? 'open' : 'start', null, row.dataset.siteId);
+});
+ui.sites.addEventListener('contextmenu', (event) => {
+  const row = event.target.closest('[data-site-id]');
+  if (!row) return;
+  event.preventDefault();
+  selectSite(row.dataset.siteId, { reveal: false });
+  bridge.siteContextMenu(row.dataset.siteId, event.clientX, event.clientY);
+});
+// Arrow keys move through the list; Enter starts or opens; Delete asks to delete.
+ui.sites.addEventListener('keydown', (event) => {
+  const sites = visibleSites();
+  if (!sites.length) return;
+  const index = Math.max(0, sites.findIndex((site) => site.id === selectedSiteId));
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    const next = sites[Math.min(sites.length - 1, Math.max(0, index + (event.key === 'ArrowDown' ? 1 : -1)))];
+    selectSite(next.id);
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    runSiteAction(selectedSite()?.running ? 'open' : 'start');
+  } else if (event.key === 'Delete') {
+    event.preventDefault();
+    runSiteAction('delete');
+  }
 });
 
 ui.detail.addEventListener('click', (event) => {
   const button = event.target.closest('[data-action], [data-restore]');
-  if (button) runSiteAction(button.dataset.action || 'restore', button);
+  if (button && !button.disabled) runSiteAction(button.dataset.action || 'restore', button);
 });
+
+$('#theme-grid').addEventListener('click', async (event) => {
+  const card = event.target.closest('[data-theme-choice]');
+  if (!card) return;
+  try {
+    await applyTheme(await bridge.setTheme(card.dataset.themeChoice));
+  } catch (error) {
+    notify(error.message, true);
+  }
+});
+
+// Panels marked data-spotlight follow the pointer with a soft light (themes opt in).
+document.addEventListener('pointermove', (event) => {
+  const panel = event.target.closest?.('[data-spotlight]');
+  if (!panel) return;
+  const rect = panel.getBoundingClientRect();
+  panel.style.setProperty('--spot-x', `${event.clientX - rect.left}px`);
+  panel.style.setProperty('--spot-y', `${event.clientY - rect.top}px`);
+}, { passive: true });
 
 ui.detail.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -915,9 +1216,14 @@ ui.detail.addEventListener('submit', async (event) => {
   }
 });
 
-refreshState()
+hydrateIcons();
+new MutationObserver(() => hydrateIcons()).observe(document.body, { childList: true, subtree: true });
+
+Promise.all([bridge.getInfo().then((info) => { appInfo = info; }), refreshState()])
   .then(() => {
     setView(state.sites.length && !state.accounts.length ? 'sites' : 'accounts');
     if (state.migratedFrom) notify('PressDock is now Brain Press. Your accounts, sites, and backups were brought across.');
   })
   .catch((error) => notify(error.message, true));
+pollRuntime();
+setInterval(pollRuntime, 4000);
