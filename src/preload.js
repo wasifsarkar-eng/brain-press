@@ -65,6 +65,9 @@ contextBridge.exposeInMainWorld('brainpress', {
   gitStatus: (id) => ipcRenderer.invoke('site:git-status', id),
   connectGit: (id, url) => ipcRenderer.invoke('site:git-connect', id, url),
   commit: (id, message) => ipcRenderer.invoke('site:git-commit', id, message),
+  gitBranches: (id) => ipcRenderer.invoke('site:git-branches', id),
+  renameMasterToStaging: (id) => ipcRenderer.invoke('site:git-rename-master', id),
+  mergeStagingIntoMain: (id, options) => ipcRenderer.invoke('site:git-merge-main', id, options),
   push: (id) => ipcRenderer.invoke('site:git-push', id),
   pull: (id) => ipcRenderer.invoke('site:git-pull', id)
 });

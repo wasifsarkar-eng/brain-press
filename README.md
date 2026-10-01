@@ -128,7 +128,23 @@ All five themes are based on the [designprompts.dev](https://www.designprompts.d
 
 ## Git (optional add-on)
 
-Git is not needed for anything above. To version a site's files, open the site, expand **Git**, and choose **Enable Git for this site**. Brain Press uses its bundled MinGit, adds a `.gitignore` that excludes `wp-config.php` and uploads, and supports commit, push, and pull to a remote you choose. Remote authentication uses Git Credential Manager or SSH keys.
+Git is not needed for anything above. To version a site's files, open the site, expand **Git**, and choose **Enable Git for this site**. Brain Press uses its bundled MinGit and adds a `.gitignore` that excludes:
+- `wp-config.php`
+- uploads
+- Brain Press's local-only files.
+
+It supports commit, push and pull to a remote you choose. Remote authentication uses Git Credential Manager or SSH keys.
+
+**Branches:** you work on `staging`, and `main` holds the work you have signed off.
+- New repositories start on `staging`.
+- Repositories created before 0.6.3 start on `master`. The Git panel offers **Rename master to staging** for those. A remote `master` branch is not deleted.
+- **Merge staging into main** brings `main` up to date with everything committed on `staging`:
+  - When `main` has no commits of its own, it simply moves forward. Otherwise Brain Press makes a merge commit.
+  - Uncommitted changes are refused; commit them first.
+  - If the same lines changed on both branches, the merge is cancelled and the conflicting files are listed. Brain Press never leaves a repository half-merged, and you are always back on `staging` afterwards.
+  - When a remote is connected, you can push both branches in the same step.
+
+These are Git branches only. They are not a staging copy of the site on cPanel.
 
 ## Where things are stored
 

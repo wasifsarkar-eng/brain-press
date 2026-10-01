@@ -523,6 +523,7 @@ function renderGitSection(site) {
   return `<details class="detail-section addon" id="git-details"><summary><strong>${icon('branch')}Git</strong><span class="badge">${site.gitConnected ? 'Remote connected' : 'Local'}</span></summary>
     <form class="inline-form" id="git-form"><input name="remote" type="text" inputmode="url" placeholder="HTTPS, ssh://, or git@host:path" aria-label="Git remote URL" /><button class="button button-quiet button-small" type="submit">Connect</button></form>
     <div class="git-activity" id="git-activity" role="status" aria-live="polite"${gitBusyMessage ? '' : ' hidden'}><span class="git-activity-track" role="progressbar" aria-label="Git operation in progress"><span></span></span><span class="git-activity-label">${escapeHtml(gitBusyMessage)}</span></div>
+    <div class="branch-bar" id="git-branches"></div>
     <pre class="git-output selectable" id="git-output">Open to load Git status.</pre>
     <div class="panel-actions"><button class="button button-ghost button-small" data-git-action data-action="git-status" type="button">${icon('refresh')}Status</button><button class="button button-ghost button-small" data-git-action data-action="git-pull" type="button">${icon('download')}Pull</button><button class="button button-ghost button-small" data-git-action data-action="git-push" type="button">${icon('upload')}Push</button></div>
     <form class="inline-form" id="commit-form"><input name="message" maxlength="120" placeholder="Describe your changes" aria-label="Commit message" /><button class="button button-quiet button-small" type="submit">Commit</button></form>
@@ -1097,10 +1098,58 @@ async function loadGitStatus(siteId) {
   const output = $('#git-output');
   if (!output) return;
   try {
-    const result = await withGitProgress('Checking Git status…', () => bridge.gitStatus(siteId));
-    if (result !== null && $('#git-output') === output) output.textContent = result || 'Working tree clean';
+    const result = await withGitProgress('Checking Git status…', async () => {
+      const [status, branches] = await Promise.all([bridge.gitStatus(siteId), bridge.gitBranches(siteId)]);
+      return { status, branches };
+    });
+    if (result === null || $('#git-output') !== output) return;
+    output.textContent = result.status || 'Working tree clean';
+    renderBranchBar(result.branches);
   } catch (error) {
     if ($('#git-output') === output) output.textContent = error.message;
+  }
+}
+
+// Brain Press works on `staging` and publishes to `main` with a merge.
+// (These are Git branches; they are not a staging site on cPanel.)
+function renderBranchBar(info) {
+  const bar = $('#git-branches');
+  if (!bar || !info) return;
+  const onMaster = info.current === 'master' && !info.staging;
+  bar.innerHTML = `
+    <span class="branch-chip is-current">${icon('branch')}${escapeHtml(info.current)}</span>
+    ${info.main ? `<span class="branch-chip">${icon('branch')}main</span>` : ''}
+    <span class="branch-actions">${onMaster
+      ? `<button class="button button-primary button-small" data-action="git-rename" type="button">Rename master to staging</button>`
+      : `<button class="button button-quiet button-small" data-action="git-merge" type="button"${info.current === 'staging' && info.hasCommits ? '' : ' disabled'}>${icon('merge')}Merge staging into main…</button>`}</span>`;
+  updateGitActivity();
+}
+
+async function openMergeDialog(site) {
+  const options = await openDialog({
+    kicker: 'Git',
+    title: 'Merge staging into main?',
+    submitLabel: 'Merge into main',
+    body: `<p class="dialog-text">Everything committed on <strong>staging</strong> goes into <strong>main</strong>. When main has no commits of its own, it simply moves forward; otherwise Brain Press makes a merge commit. If the same lines changed on both branches, nothing is merged and you see which files conflict.</p>
+      <p class="dialog-text small">Commit your work first; uncommitted changes are not merged. These are Git branches, not a staging site on cPanel.</p>
+      ${site.gitConnected ? '<label class="checkbox-row"><input name="push" type="checkbox" checked /><span><strong>Push both branches to the remote</strong><small>Sends staging and main to origin after the merge.</small></span></label>' : ''}`,
+    onSubmit: (form) => ({ push: new FormData(form).get('push') === 'on' })
+  });
+  if (!options) return;
+  const output = $('#git-output');
+  try {
+    const result = await withGitProgress(options.push ? 'Merging staging into main and pushing…' : 'Merging staging into main…', () => bridge.mergeStagingIntoMain(site.id, options));
+    if (result === null) return;
+    if (output && $('#git-output') === output) output.textContent = result.status;
+    if (result.outcome === 'conflict') {
+      alertDialog('Nothing was merged', `The same lines changed on staging and on main in:\n${result.conflicts.map((file) => `• ${file}`).join('\n')}\n\nThe merge was cancelled and you are still on staging. Bring staging up to date with those changes from main, commit, and merge again.`, 'Merge conflict');
+    } else {
+      const outcome = { created: 'main was created from staging', 'fast-forward': 'main moved forward to staging', merged: 'main now has a merge commit with staging' }[result.outcome];
+      notify(`Done: ${outcome}${result.pushed ? '; both branches pushed' : ''}.`);
+    }
+    loadGitStatus(site.id);
+  } catch (error) {
+    alertDialog('The merge did not finish', error.message, 'Git');
   }
 }
 
@@ -1178,6 +1227,13 @@ async function runSiteAction(action, target, siteId = selectedSiteId) {
         notify('Git enabled for this site.');
         break;
       case 'git-status': await loadGitStatus(site.id); return;
+      case 'git-merge': await openMergeDialog(site); return;
+      case 'git-rename': {
+        const status = await withGitProgress('Renaming master to staging…', () => bridge.renameMasterToStaging(site.id));
+        if (status !== null) notify('The master branch is now called staging.');
+        await loadGitStatus(site.id);
+        return;
+      }
       case 'git-push':
       case 'git-pull': {
         const output = $('#git-output');
@@ -1427,18 +1483,22 @@ ui.detail.addEventListener('submit', async (event) => {
   button.disabled = true;
   try {
     if (form.id === 'git-form') {
-      const next = await withGitProgress('Connecting the Git remote…', () => bridge.connectGit(site.id, new FormData(form).get('remote')));
+      // Read the field first: busy Git disables it, and FormData skips disabled fields.
+      const remote = new FormData(form).get('remote');
+      const next = await withGitProgress('Connecting the Git remote…', () => bridge.connectGit(site.id, remote));
       if (!next) return;
       applyState(next);
       notify('Git remote connected.');
       render();
     } else if (form.id === 'commit-form') {
-      const status = await withGitProgress('Saving a local Git commit…', () => bridge.commit(site.id, new FormData(form).get('message')));
+      const message = new FormData(form).get('message');
+      const status = await withGitProgress('Saving a local Git commit…', () => bridge.commit(site.id, message));
       if (status === null) return;
       form.reset();
       const output = $('#git-output');
       if (output) output.textContent = status || 'Working tree clean';
       notify('Checkpoint committed locally.');
+      loadGitStatus(site.id);
     }
   } catch (error) {
     notify(error.message, true);

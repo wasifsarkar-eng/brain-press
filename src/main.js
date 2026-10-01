@@ -566,6 +566,9 @@ function registerHandlers() {
   });
 
   ipcMain.handle('site:git-commit', async (_event, siteId, rawMessage) => runtimeManager.git.commit(requireSite(siteId).folderPath, rawMessage));
+  ipcMain.handle('site:git-branches', async (_event, siteId) => runtimeManager.git.branchInfo(requireSite(siteId).folderPath));
+  ipcMain.handle('site:git-rename-master', async (_event, siteId) => runtimeManager.git.renameMasterToStaging(requireSite(siteId).folderPath));
+  ipcMain.handle('site:git-merge-main', async (_event, siteId, options) => runtimeManager.git.mergeStagingIntoMain(requireSite(siteId).folderPath, { push: options?.push === true }));
   ipcMain.handle('site:git-push', async (_event, siteId) => runtimeManager.git.push(requireSite(siteId).folderPath));
   ipcMain.handle('site:git-pull', async (_event, siteId) => runtimeManager.git.pull(requireSite(siteId).folderPath));
 }

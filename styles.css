@@ -731,3 +731,11 @@ select { appearance: auto; }
 .choice-row strong { display: block; font-weight: 600; }
 .choice-row small { display: block; color: var(--fg-muted); font-size: 12px; }
 .scope-warning { margin-top: 3px; color: var(--warning) !important; }
+
+/* ---------- Git branches */
+.branch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.branch-bar:empty { display: none; }
+.branch-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border: var(--border-width) solid var(--border-strong); border-radius: var(--radius-pill); color: var(--fg-muted); font: 500 11.5px var(--font-mono); }
+.branch-chip .icon { width: 12px; height: 12px; }
+.branch-chip.is-current { color: var(--accent-text); border-color: var(--border-accent); background: var(--accent-soft); }
+.branch-actions { margin-left: auto; }
