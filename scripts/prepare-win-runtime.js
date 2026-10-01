@@ -183,6 +183,43 @@ async function prepareRuntime(runtime) {
   console.log(`Verified and staged ${runtime.name} ${runtime.version}.`);
 }
 
+// The MariaDB zip carries debug symbols, link libraries, headers, backup and
+// RocksDB tools, and byte-identical copies of each mariadb-* tool under its old
+// mysql* name. Brain Press uses none of them; removing them (about 190 MB) is
+// what keeps the installer within NSIS's size limit with four PHP versions.
+// License and notice files are untouched.
+function pruneMariaDb(root) {
+  const bin = path.join(root, 'bin');
+  const remove = new Set(['mariabackup.exe', 'mariadb-backup.exe', 'mbstream.exe', 'myrocks_hotbackup', 'sst_dump.exe', 'mariadb-ldb.exe', 'mysql_ldb.exe']);
+  let removedBytes = 0;
+  const drop = (file) => {
+    removedBytes += fs.statSync(file).size;
+    fs.rmSync(file, { force: true });
+  };
+  for (const name of fs.readdirSync(bin)) {
+    const file = path.join(bin, name);
+    if (remove.has(name) || /\.(pdb|lib)$/i.test(name)) {
+      drop(file);
+      continue;
+    }
+    // mysqldump.exe is the same file as mariadb-dump.exe, and so on.
+    const modern = name.startsWith('mysql') ? name.replace(/^mysql_?/, 'mariadb-').replace(/^mariadb-\.exe$/, 'mariadb.exe') : null;
+    if (modern && modern !== name && fs.existsSync(path.join(bin, modern))
+      && fs.readFileSync(file).equals(fs.readFileSync(path.join(bin, modern)))) {
+      drop(file);
+    }
+  }
+  const include = path.join(root, 'include');
+  if (fs.existsSync(include)) {
+    removedBytes += folderSize(include);
+    fs.rmSync(include, { recursive: true, force: true });
+  }
+  for (const required of ['mariadbd.exe', 'mariadb.exe', 'mariadb-dump.exe', 'mariadb-install-db.exe', 'server.dll']) {
+    if (!fs.existsSync(path.join(bin, required))) throw new Error(`Pruning removed MariaDB's ${required}.`);
+  }
+  console.log(`Removed ${(removedBytes / 1048576).toFixed(1)} MB of MariaDB files Brain Press does not use.`);
+}
+
 function stagePhpRuntimeLibraries(phpRoot) {
   const mariadbBin = path.join(runtimePath, 'mariadb', 'bin');
   const libraries = [
@@ -201,6 +238,7 @@ async function main() {
     throw new Error('The current runtime bundle supports Windows x64 builds only.');
   }
   for (const runtime of runtimes) await prepareRuntime(runtime);
+  pruneMariaDb(path.join(runtimePath, 'mariadb'));
   for (const runtime of runtimes.filter((entry) => entry.minor)) stagePhpRuntimeLibraries(path.join(runtimePath, runtime.name));
   await prepareWpCli();
   const wordpressManager = new WordPressManager({

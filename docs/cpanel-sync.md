@@ -22,7 +22,7 @@ A pull needs a streamed archive of the files and a consistent dump of only one s
 | Step | Command on the server |
 | --- | --- |
 | Scan | one `sh` script lists `public_html/*` and reads each `wp-includes/version.php` |
-| Inspect | `cat wp-config.php`, then `mysql` queries using the site's own database login |
+| Inspect | `cat wp-config.php`, then `mysql` queries using the site's own database login; the PHP handler (`ea-php81`, `alt-php83`) from `.htaccess` in the site folder or a parent, and `php -r` as a fallback |
 | Pull files | `tar -czf -` streamed over the SSH channel, excluding caches, backups, and nested sites |
 | Pull database | `mysqldump` of the tables matching the site's prefix, gzipped, streamed |
 | Push | upload to `~/.brainpress/tmp`, verify SHA-256, back up what will change, `tar -xzf` and `mysql` import |
@@ -59,6 +59,7 @@ Scripts are sent on stdin to `sh -s`, so the database password never appears in 
   - **Server backup:** before a push, the server copy of every folder and table being replaced goes to `~/.brainpress/backups/<project>/<timestamp>/`. The last five are kept.
   - **Local copy:** the database backup is also downloaded to your computer.
   - **Restore:** Restore replays a backup and first backs up the current state.
+  - **Backups from PressDock:** before 0.6.3 (as PressDock) backups went to `~/.pressdock/backups/`. They stay listed in each site's history and Restore still finds them there. New backups go to `~/.brainpress/backups/`.
 - **Integrity.** Uploads are checked by size and SHA-256 before anything on the server changes.
 - **Environment files are never moved.** `wp-config.php`, `.htaccess`, `.user.ini`, and `php.ini` stay where they are, in both directions.
 

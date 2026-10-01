@@ -41,6 +41,17 @@ The runtime preparation script pins the following source archives and rejects an
 
 WordPress core is checked file-by-file against the official WordPress.org core checksum API before it is packaged.
 
+### Files removed from the MariaDB package
+
+To keep the installer within NSIS's size limit, the build removes MariaDB files that Brain Press never runs:
+- debug symbols (`*.pdb`)
+- link libraries (`*.lib`)
+- C headers (`include/`)
+- the backup and RocksDB tools (`mariabackup.exe`, `mariadb-backup.exe`, `mbstream.exe`, `myrocks_hotbackup`, `sst_dump.exe`, `mariadb-ldb.exe`, `mysql_ldb.exe`)
+- the `mysql*`-named executables that are byte-identical copies of a `mariadb-*` executable.
+
+All license, copyright and third-party notice files are kept unchanged. Every other file is the unmodified upstream build. The PHP, Git and WordPress packages are not trimmed.
+
 ## GPL source obligations
 
 MariaDB, Git for Windows, and WordPress include GPL-licensed components. The build keeps upstream license/third-party notices and the exact source release URLs above. Before publishing binary installers, Brain Press distributors must provide the corresponding source code and any required installation/build scripts under the applicable GPL terms, or use another compliant source-offer mechanism. Do not treat this notice as legal advice; review each bundled component's full license and distribution terms for the exact release.
