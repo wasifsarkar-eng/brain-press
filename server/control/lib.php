@@ -46,9 +46,14 @@ function bp_migrate(): void
             enrolled_at DATETIME NOT NULL,
             last_seen_at DATETIME NULL,
             last_ip VARCHAR(45) NOT NULL DEFAULT "",
+            accounts MEDIUMTEXT NULL,
+            sites MEDIUMTEXT NULL,
             INDEX (status)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
     );
+    // Add the inventory columns to tables created before this version.
+    bp_add_column('devices', 'accounts', 'MEDIUMTEXT NULL');
+    bp_add_column('devices', 'sites', 'MEDIUMTEXT NULL');
     bp_db()->exec(
         'CREATE TABLE IF NOT EXISTS events (
             id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -66,6 +71,20 @@ function bp_migrate(): void
             INDEX (at)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
     );
+}
+
+// Adds a column only when it does not already exist, so upgrades are safe to
+// run on every request.
+function bp_add_column(string $table, string $column, string $definition): void
+{
+    $stmt = bp_db()->prepare(
+        'SELECT COUNT(*) FROM information_schema.columns
+         WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?'
+    );
+    $stmt->execute([$table, $column]);
+    if ((int) $stmt->fetchColumn() === 0) {
+        bp_db()->exec("ALTER TABLE `$table` ADD COLUMN `$column` $definition");
+    }
 }
 
 function bp_client_ip(): string

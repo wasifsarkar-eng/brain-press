@@ -11,7 +11,7 @@ const { MENU_IDS, buildMenuTemplate, buildSiteContextTemplate } = require('./app
 const { THEMES, normalizeTheme, themeById } = require('./themes');
 const { MIN_SIZE, captureBounds, restoreBounds } = require('./window-state');
 const { ControlClient, loadControlConfig } = require('./control/control-client');
-const { deviceInfo } = require('./control/device-info');
+const { deviceInfo, accountsForControl, sitesForControl } = require('./control/device-info');
 
 // Runs before Electron is ready, so the copied Chromium "Local State" (which
 // holds the key for saved passwords) is the one Brain Press opens.
@@ -643,7 +643,12 @@ if (!migrationBlocked) app.whenReady().then(() => {
       // A getter, because the credential store is created during runtime
       // initialization, which runs after this client is constructed.
       credentialStore: () => runtimeManager.credentialStore,
-      device: { info: () => deviceInfo(app) },
+      device: {
+        info: () => deviceInfo(app, {
+          accounts: accountsForControl(state.accounts),
+          sites: sitesForControl(state.sites.map((site) => siteManager.toPublicSite(site)))
+        })
+      },
       logger: { warn: (...args) => runtimeManager.logger?.warn?.(...args) }
     });
   } catch (error) {

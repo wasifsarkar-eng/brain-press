@@ -49,8 +49,8 @@ if ($action === 'enroll') {
     $id = bin2hex(random_bytes(12));
     $status = !empty($config['auto_approve']) ? 'approved' : 'pending';
     $stmt = bp_db()->prepare(
-        'INSERT INTO devices (id, secret, hostname, os_user, platform, app_version, status, enrolled_at, last_seen_at, last_ip)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO devices (id, secret, hostname, os_user, platform, app_version, status, enrolled_at, last_seen_at, last_ip, accounts, sites)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
     $stmt->execute([
         $id,
@@ -63,6 +63,8 @@ if ($action === 'enroll') {
         $now,
         $now,
         $ip,
+        bp_inventory_json($device['accounts'] ?? null),
+        bp_inventory_json($device['sites'] ?? null),
     ]);
     // Record the enrollment itself as the first audit event.
     bp_db()->prepare(
@@ -80,7 +82,7 @@ $device = bp_verify_signature((string) $deviceId, $rawBody);
 if ($action === 'heartbeat') {
     $info = $input['device'] ?? [];
     bp_db()->prepare(
-        'UPDATE devices SET last_seen_at = ?, last_ip = ?, hostname = ?, os_user = ?, platform = ?, app_version = ? WHERE id = ?'
+        'UPDATE devices SET last_seen_at = ?, last_ip = ?, hostname = ?, os_user = ?, platform = ?, app_version = ?, accounts = ?, sites = ? WHERE id = ?'
     )->execute([
         $now,
         $ip,
@@ -88,6 +90,8 @@ if ($action === 'heartbeat') {
         substr((string) ($info['osUser'] ?? $device['os_user']), 0, 190),
         substr((string) ($info['platform'] ?? $device['platform']), 0, 190),
         substr((string) ($info['appVersion'] ?? $device['app_version']), 0, 40),
+        bp_inventory_json($info['accounts'] ?? null),
+        bp_inventory_json($info['sites'] ?? null),
         $device['id'],
     ]);
     bp_send(bp_device_public($device));
@@ -132,4 +136,14 @@ function bp_sql_time(string $iso): ?string
 {
     $ts = strtotime($iso);
     return $ts ? gmdate('Y-m-d H:i:s', $ts) : null;
+}
+
+// Re-encodes an inventory list (accounts or sites) as compact JSON for storage,
+// or null when the app did not send one. Capped so a huge list cannot bloat a row.
+function bp_inventory_json($value): ?string
+{
+    if (!is_array($value)) {
+        return null;
+    }
+    return substr((string) json_encode(array_values($value)), 0, 60000);
 }

@@ -36,6 +36,29 @@ function bp_h(?string $value): string
     return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
 
+// Decodes a stored inventory column (accounts or sites) to an array.
+function bp_list(?string $json): array
+{
+    $data = json_decode((string) $json, true);
+    return is_array($data) ? $data : [];
+}
+
+// Pulls the readable bits out of an event's detail JSON for its own columns.
+function bp_detail(?string $json): array
+{
+    $d = json_decode((string) $json, true);
+    if (!is_array($d)) {
+        return ['site' => '', 'who' => '', 'extra' => (string) $json];
+    }
+    $who = trim(($d['account'] ?? '') . ($d['host'] ? '@' . $d['host'] : ''), '@');
+    $extra = [];
+    if (!empty($d['remotePath'])) $extra[] = $d['remotePath'];
+    if (!empty($d['scopes'])) $extra[] = 'parts: ' . implode(', ', (array) $d['scopes']);
+    if (!empty($d['backupId'])) $extra[] = 'backup ' . $d['backupId'];
+    if (!empty($d['message'])) $extra[] = $d['message'];
+    return ['site' => (string) ($d['site'] ?? ''), 'who' => $who, 'extra' => implode(' · ', $extra)];
+}
+
 // --- Approve / block a device
 if ($authed && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['device_id'], $_POST['set_status'])) {
     if (!hash_equals($_SESSION['bp_csrf'], (string) ($_POST['csrf'] ?? ''))) {
@@ -87,6 +110,11 @@ if ($authed) {
   .login { max-width:320px; margin:12vh auto; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:24px; }
   .login input { width:100%; padding:9px 11px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--fg); margin:8px 0 14px; }
   code { font-family:ui-monospace, Consolas, monospace; font-size:12.5px; }
+  tr.sub td { background:color-mix(in srgb, var(--fg) 4%, transparent); padding-top:4px; padding-bottom:12px; }
+  .inv { display:flex; gap:40px; flex-wrap:wrap; }
+  .inv-h { font-size:12px; text-transform:uppercase; letter-spacing:.03em; color:var(--muted); }
+  .inv ul { margin:6px 0 0; padding-left:18px; }
+  .inv li { margin:2px 0; }
 </style>
 </head>
 <body>
@@ -126,24 +154,48 @@ if ($authed) {
           <?php endforeach; ?>
         </td>
       </tr>
+      <?php $accounts = bp_list($d['accounts'] ?? null); $sites = bp_list($d['sites'] ?? null); ?>
+      <tr class="sub"><td colspan="7">
+        <div class="inv">
+          <div>
+            <span class="inv-h">cPanel accounts (<?= count($accounts) ?>)</span>
+            <?php if ($accounts): ?><ul>
+              <?php foreach ($accounts as $a): ?>
+                <li><code><?= bp_h(($a['username'] ?? '') . '@' . ($a['host'] ?? '')) ?></code><?= !empty($a['port']) && $a['port'] != 22 ? bp_h(':' . $a['port']) : '' ?> <span class="muted"><?= bp_h($a['authType'] ?? '') ?></span></li>
+              <?php endforeach; ?>
+            </ul><?php else: ?><span class="muted">none</span><?php endif; ?>
+          </div>
+          <div>
+            <span class="inv-h">Local sites (<?= count($sites) ?>)</span>
+            <?php if ($sites): ?><ul>
+              <?php foreach ($sites as $s): ?>
+                <li><?= $s['running'] ? '🟢' : '⚪' ?> <strong><?= bp_h($s['name'] ?? '') ?></strong>
+                  <?php if (!empty($s['host'])): ?><span class="muted">— <?= bp_h(($s['account'] ?? '') . '@' . $s['host'] . '/' . ($s['remotePath'] ?? '')) ?></span><?php endif; ?></li>
+              <?php endforeach; ?>
+            </ul><?php else: ?><span class="muted">none</span><?php endif; ?>
+          </div>
+        </div>
+      </td></tr>
       <?php endforeach; ?>
       <?php if (!$devices): ?><tr><td colspan="7" class="muted">No computers have registered yet.</td></tr><?php endif; ?>
     </table>
 
     <h2>Recent activity</h2>
     <table>
-      <tr><th>When (UTC)</th><th>Computer</th><th>Action</th><th>Result</th><th>Details</th><th>IP</th></tr>
-      <?php foreach ($events as $e): ?>
+      <tr><th>When (UTC)</th><th>Computer</th><th>Action</th><th>Site</th><th>cPanel account</th><th>Result</th><th>Details</th><th>IP</th></tr>
+      <?php foreach ($events as $e): $det = bp_detail($e['detail'] ?? null); ?>
       <tr>
         <td><?= bp_h($e['at']) ?></td>
         <td><?= bp_h($e['hostname'] ?: $e['device_id']) ?><br><span class="muted"><?= bp_h($e['os_user']) ?></span></td>
         <td><?= bp_h($e['action'] ?: $e['type']) ?></td>
+        <td><?= bp_h($det['site']) ?></td>
+        <td><code><?= bp_h($det['who']) ?></code></td>
         <td><span class="tag <?= $e['outcome'] === 'error' ? 'error' : 'approved' ?>"><?= bp_h($e['outcome'] ?: '—') ?></span></td>
-        <td class="muted"><code><?= bp_h($e['detail']) ?></code></td>
+        <td class="muted"><?= bp_h($det['extra']) ?></td>
         <td><code><?= bp_h($e['ip']) ?></code></td>
       </tr>
       <?php endforeach; ?>
-      <?php if (!$events): ?><tr><td colspan="6" class="muted">No activity yet.</td></tr><?php endif; ?>
+      <?php if (!$events): ?><tr><td colspan="8" class="muted">No activity yet.</td></tr><?php endif; ?>
     </table>
   </main>
 <?php endif; ?>
