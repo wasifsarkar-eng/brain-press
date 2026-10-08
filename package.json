@@ -39,7 +39,8 @@
       "assets/**/*",
       "src/**/*",
       "!src/**/*.test.js",
-      "package.json"
+      "package.json",
+      "control.config.json"
     ],
     "extraResources": [
       {

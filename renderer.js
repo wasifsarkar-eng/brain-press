@@ -598,6 +598,28 @@ function renderSettings() {
     <dt>PHP</dt><dd>${escapeHtml(state.runtime?.php?.version || '—')}</dd>
     <dt>MariaDB</dt><dd>${databaseStatus.running ? `Running on port ${escapeHtml(databaseStatus.port)}` : 'Stopped'}</dd>
     <dt>Made by</dt><dd>Muhammad Wasif</dd>`;
+  renderControlStatus();
+}
+
+const CONTROL_LABELS = {
+  approved: 'Approved — this computer may use cPanel.',
+  pending: 'Waiting for approval. cPanel actions are blocked until your company approves this computer.',
+  blocked: 'Blocked by your company. cPanel actions are turned off.',
+  unknown: 'Not yet confirmed with your company. Check your internet connection.'
+};
+
+function renderControlStatus() {
+  const panel = $('#settings-control-panel');
+  if (!panel) return;
+  const control = state.control || {};
+  if (!control.enabled) { panel.hidden = true; return; }
+  panel.hidden = false;
+  $('#settings-control').innerHTML = `
+    <dt>Status</dt><dd>${escapeHtml(CONTROL_LABELS[control.approval] || CONTROL_LABELS.unknown)}</dd>
+    <dt>Dashboard</dt><dd class="selectable">${escapeHtml(control.url || '—')}</dd>
+    <dt>This computer</dt><dd class="selectable">${escapeHtml(control.deviceId || 'registering…')}</dd>
+    <dt>Last confirmed</dt><dd>${control.approvalCheckedAt ? escapeHtml(formatDate(new Date(control.approvalCheckedAt).toISOString())) : '—'}</dd>
+    ${control.error ? `<dt>Note</dt><dd>${escapeHtml(control.error)}</dd>` : ''}`;
 }
 
 function updateSiteActivity() {

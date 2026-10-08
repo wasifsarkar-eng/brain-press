@@ -10,5 +10,8 @@ build/runtime/
 !.env.example
 *.log
 .claude/settings.local.json
+# Company control secrets — never commit the filled-in versions.
+control.config.json
+server/control/config.php
 .DS_Store
 Thumbs.db

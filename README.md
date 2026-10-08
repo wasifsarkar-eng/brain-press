@@ -146,6 +146,21 @@ It supports commit, push and pull to a remote you choose. Remote authentication 
 
 These are Git branches only. They are not a staging copy of the site on cPanel.
 
+## Company management (optional)
+
+For teams, Brain Press can require every install to be approved from a dashboard
+you host, and report every cPanel action (pull, push, restore, delete, admin
+login) there with who, when, which computer, and which public IP. A computer you
+have not approved — or one you block — cannot use cPanel. The app shows each
+user, in Settings, that it is managed and its approval status.
+
+This is off unless you bundle a `control.config.json` pointing at your
+dashboard. Setup (a small PHP + MySQL service for your own cPanel, e.g.
+Hostinger) is in [server/control/README.md](server/control/README.md). The
+strongest protection is still on the hosting side: set cPanel accounts up
+yourself, give each person their own SSH key, and restrict SSH to your office IP
+where you can.
+
 ## Where things are stored
 
 ```text

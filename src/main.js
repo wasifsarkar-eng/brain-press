@@ -10,6 +10,8 @@ const { STATE_FILE, legacyUserDataCandidates, migrateLegacyUserData } = require(
 const { MENU_IDS, buildMenuTemplate, buildSiteContextTemplate } = require('./app-menu');
 const { THEMES, normalizeTheme, themeById } = require('./themes');
 const { MIN_SIZE, captureBounds, restoreBounds } = require('./window-state');
+const { ControlClient, loadControlConfig } = require('./control/control-client');
+const { deviceInfo } = require('./control/device-info');
 
 // Runs before Electron is ready, so the copied Chromium "Local State" (which
 // holds the key for saved passwords) is the one Brain Press opens.
@@ -40,8 +42,29 @@ let runtimeManager;
 let siteManager;
 let syncManager;
 let siteTools;
+let controlClient;
 let mainWindow;
 let isQuitting = false;
+
+// Wraps a cPanel action so the company dashboard must approve this computer
+// first, and so the action (and its result) is reported to the dashboard.
+async function guarded(action, detail, run) {
+  if (controlClient?.enabled) await controlClient.requireApproval(action);
+  try {
+    const result = await run();
+    controlClient?.logEvent({ type: 'action', action, detail, outcome: 'ok' });
+    return result;
+  } catch (error) {
+    controlClient?.logEvent({ type: 'action', action, detail, outcome: 'error', message: error.message });
+    throw error;
+  }
+}
+
+function siteDetail(site) {
+  return site?.remote
+    ? { site: site.name, host: site.remote.host, account: site.remote.username, remotePath: site.remote.path }
+    : { site: site?.name };
+}
 
 function saveState() {
   fs.mkdirSync(path.dirname(stateFile()), { recursive: true });
@@ -261,6 +284,7 @@ async function publicState() {
     sites: state.sites.map((site) => siteManager.toPublicSite(site)),
     accounts: state.accounts.map(publicAccount),
     migratedFrom: migration.status === 'migrated' ? migration.from : null,
+    control: controlClient ? controlClient.snapshot() : { enabled: false },
     runtime
   };
 }
@@ -448,7 +472,8 @@ function registerHandlers() {
 
   ipcMain.handle('account:discover', async (_event, accountId) => {
     const account = requireAccount(accountId);
-    const discovery = await syncManager.discover(account.id);
+    const discovery = await guarded('discover', { account: account.username, host: account.host },
+      () => syncManager.discover(account.id));
     refreshSites();
     return linkProjects(account, discovery);
   });
@@ -463,43 +488,50 @@ function registerHandlers() {
 
   ipcMain.handle('remote:pull', async (_event, request) => {
     const account = requireAccount(request?.accountId);
-    const result = await syncManager.pull({
-      accountId: account.id,
-      remotePath: String(request?.path || ''),
-      name: String(request?.name || '').trim(),
-      includeUploads: request?.includeUploads !== false,
-      workspacePath: state.workspacePath,
-      onProgress: (event) => sendProgress('pull', event)
-    });
+    const result = await guarded('pull', { account: account.username, host: account.host, remotePath: String(request?.path || '') },
+      () => syncManager.pull({
+        accountId: account.id,
+        remotePath: String(request?.path || ''),
+        name: String(request?.name || '').trim(),
+        includeUploads: request?.includeUploads !== false,
+        workspacePath: state.workspacePath,
+        onProgress: (event) => sendProgress('pull', event)
+      }));
     return { ...(await publicState()), selectedSiteId: result.site.id, warnings: result.warnings };
   });
 
   ipcMain.handle('site:refresh', async (_event, siteId, options) => {
-    const result = await syncManager.refresh(requireSite(siteId), {
+    const site = requireSite(siteId);
+    const result = await guarded('refresh', siteDetail(site), () => syncManager.refresh(site, {
       includeFiles: options?.includeFiles !== false,
       onProgress: (event) => sendProgress('refresh', event)
-    });
+    }));
     return { ...(await publicState()), warnings: result.warnings };
   });
 
   ipcMain.handle('site:push-preview', async (_event, siteId) => syncManager.pushPreview(requireSite(siteId)));
 
   ipcMain.handle('site:push', async (_event, siteId, options) => {
+    const site = requireSite(siteId);
     const scopes = options?.scopes || {};
-    const result = await syncManager.push(requireSite(siteId), {
-      scopes: { database: Boolean(scopes.database), themes: Boolean(scopes.themes), plugins: Boolean(scopes.plugins), uploads: Boolean(scopes.uploads), core: Boolean(scopes.core) },
-      confirmation: String(options?.confirmation || ''),
-      acknowledgeDrift: options?.acknowledgeDrift === true,
-      onProgress: (event) => sendProgress('push', event)
-    });
+    const chosen = { database: Boolean(scopes.database), themes: Boolean(scopes.themes), plugins: Boolean(scopes.plugins), uploads: Boolean(scopes.uploads), core: Boolean(scopes.core) };
+    const result = await guarded('push', { ...siteDetail(site), scopes: Object.keys(chosen).filter((key) => chosen[key]) },
+      () => syncManager.push(site, {
+        scopes: chosen,
+        confirmation: String(options?.confirmation || ''),
+        acknowledgeDrift: options?.acknowledgeDrift === true,
+        onProgress: (event) => sendProgress('push', event)
+      }));
     return { ...(await publicState()), backup: result.backup, warnings: result.warnings };
   });
 
   ipcMain.handle('site:restore', async (_event, siteId, backupId, confirmation) => {
-    await syncManager.restore(requireSite(siteId), String(backupId || ''), {
-      confirmation: String(confirmation || ''),
-      onProgress: (event) => sendProgress('restore', event)
-    });
+    const site = requireSite(siteId);
+    await guarded('restore', { ...siteDetail(site), backupId: String(backupId || '') },
+      () => syncManager.restore(site, String(backupId || ''), {
+        confirmation: String(confirmation || ''),
+        onProgress: (event) => sendProgress('restore', event)
+      }));
     return publicState();
   });
 
@@ -542,8 +574,10 @@ function registerHandlers() {
   // a single-use token that expires after a minute.
   ipcMain.handle('site:login-admin', async (_event, siteId, userId) => {
     const site = requireSite(siteId);
-    if (!runtimeManager.php.getSiteStatus(site.id).running) await siteManager.start(site);
-    const { url, user } = await siteTools.adminLoginUrl(site, Number(userId));
+    const { url, user } = await guarded('login-admin', siteDetail(site), async () => {
+      if (!runtimeManager.php.getSiteStatus(site.id).running) await siteManager.start(site);
+      return siteTools.adminLoginUrl(site, Number(userId));
+    });
     await shell.openExternal(url);
     return { ...(await publicState()), user: user.login };
   });
@@ -583,6 +617,26 @@ if (!migrationBlocked) app.whenReady().then(() => {
   });
   siteManager = new SiteManager({ runtime: runtimeManager });
   siteTools = new SiteTools({ runtime: runtimeManager, siteManager });
+  try {
+    const controlConfig = loadControlConfig(app.getAppPath());
+    controlClient = new ControlClient({
+      config: controlConfig,
+      statePath: path.join(app.getPath('userData'), 'BrainPress', 'data', 'config', 'control.json'),
+      credentialStore: runtimeManager.credentialStore,
+      device: { info: () => deviceInfo(app) },
+      logger: { warn: (...args) => runtimeManager.logger?.warn?.(...args) }
+    });
+    if (controlClient.enabled) {
+      controlClient.enroll()
+        .catch((error) => runtimeManager.logger?.warn?.('control-enroll-failed', { message: error.message }));
+      controlClient.startHeartbeat();
+    }
+  } catch (error) {
+    dialog.showErrorBox('Brain Press company control is misconfigured',
+      `${error.message}\n\nBrain Press will not start until the company control settings are fixed.`);
+    app.exit(1);
+    return;
+  }
   syncManager = new SyncManager({
     runtime: runtimeManager,
     siteManager,
@@ -608,6 +662,7 @@ app.on('before-quit', (event) => {
   if (isQuitting || !runtimeManager) return;
   event.preventDefault();
   isQuitting = true;
+  controlClient?.stop();
   syncManager?.close();
   runtimeManager.stopAll()
     .catch((error) => console.error('Runtime shutdown failed:', error))

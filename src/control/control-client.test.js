@@ -1,0 +1,156 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { ControlClient, normalizeControlUrl } = require('./control-client');
+
+function tempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'bp-control-'));
+}
+
+function memoryCredentialStore() {
+  const map = new Map();
+  return {
+    getOrCreate(key, create) {
+      if (!map.has(key)) map.set(key, create());
+      return map.get(key);
+    }
+  };
+}
+
+// A fetch stand-in that records calls and returns scripted responses.
+function fakeFetch(handler) {
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ url, body, headers: options.headers });
+    const result = handler({ url, body, headers: options.headers, calls });
+    return {
+      ok: result.status ? result.status < 400 : true,
+      status: result.status || 200,
+      text: async () => JSON.stringify(result.data || {})
+    };
+  };
+  return { fetchImpl, calls };
+}
+
+function makeClient(overrides = {}) {
+  const dir = tempDir();
+  const { fetchImpl, calls } = overrides.fetch || fakeFetch(() => ({ data: { deviceId: 'dev-1', approval: 'approved' } }));
+  const client = new ControlClient({
+    config: { url: 'https://dash.example.com', enrollmentKey: 'enroll-key' },
+    statePath: path.join(dir, 'control.json'),
+    credentialStore: memoryCredentialStore(),
+    device: { info: () => ({ hostname: 'PC-1', osUser: 'ali', appVersion: '0.6.3' }) },
+    fetchImpl,
+    now: overrides.now || (() => 1_000_000),
+    logger: {}
+  });
+  return { client, calls, dir };
+}
+
+test('a build with no control URL leaves the app unmanaged', async () => {
+  const client = new ControlClient({
+    config: { url: '', enrollmentKey: '' },
+    statePath: path.join(tempDir(), 'control.json'),
+    credentialStore: memoryCredentialStore(),
+    device: { info: () => ({}) },
+    fetchImpl: async () => { throw new Error('should not be called'); }
+  });
+  assert.equal(client.enabled, false);
+  await client.enroll();
+  await client.requireApproval('pull');
+  assert.equal(client.snapshot().approval, 'disabled');
+});
+
+test('the control URL must be https', () => {
+  assert.throws(() => normalizeControlUrl('http://dash.example.com'), /https/);
+  assert.equal(normalizeControlUrl('https://dash.example.com/'), 'https://dash.example.com');
+  assert.equal(normalizeControlUrl('http://localhost:8080/api'), 'http://localhost:8080/api');
+});
+
+test('enrollment registers the device once and remembers its id', async () => {
+  const { client, calls, dir } = makeClient();
+  await client.enroll();
+  assert.equal(calls[0].url, 'https://dash.example.com/enroll');
+  assert.equal(calls[0].body.enrollmentKey, 'enroll-key');
+  assert.equal(client.snapshot().approval, 'approved');
+
+  // A second launch does not enroll again; it heartbeats with the saved id.
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'control.json'), 'utf8'));
+  assert.ok(saved.deviceId);
+});
+
+test('enroll returns a device id the server assigns', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => ({ data: { deviceId: 'dev-42', approval: 'pending' } }));
+  const { client } = makeClient({ fetch: { fetchImpl, calls } });
+  await client.enroll();
+  assert.equal(client.snapshot().deviceId, 'dev-42');
+  assert.equal(client.snapshot().approval, 'pending');
+});
+
+test('a blocked computer cannot run a cPanel action', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => ({ data: { deviceId: 'dev-1', approval: 'blocked' } }));
+  const { client } = makeClient({ fetch: { fetchImpl, calls } });
+  await client.enroll();
+  await assert.rejects(() => client.requireApproval('push'), /blocked/i);
+});
+
+test('a pending computer is refused until it is approved', async () => {
+  const { fetchImpl, calls } = fakeFetch(() => ({ data: { deviceId: 'dev-1', approval: 'pending' } }));
+  const { client } = makeClient({ fetch: { fetchImpl, calls } });
+  await client.enroll();
+  await assert.rejects(() => client.requireApproval('pull'), /waiting for approval/i);
+});
+
+test('an approved action is logged and queued for the dashboard', async () => {
+  const seen = [];
+  const { fetchImpl, calls } = fakeFetch(({ url, body }) => {
+    if (url.endsWith('/events')) seen.push(...body.events);
+    return { data: { deviceId: 'dev-1', approval: 'approved' } };
+  });
+  const { client } = makeClient({ fetch: { fetchImpl, calls } });
+  await client.enroll();
+  await client.requireApproval('pull');          // gate passes for an approved device
+  client.logEvent({ type: 'action', action: 'pull', outcome: 'ok' });
+  await client.flush();
+  assert.ok(seen.some((event) => event.type === 'action' && event.action === 'pull'));
+});
+
+test('approval must be confirmed recently, so going offline does not bypass it', async () => {
+  let clock = 1_000_000;
+  let reachable = true;
+  const { fetchImpl, calls } = fakeFetch(() => {
+    if (!reachable) { const error = new Error('offline'); throw error; }
+    return { data: { deviceId: 'dev-1', approval: 'approved' } };
+  });
+  const { client } = makeClient({ fetch: { fetchImpl, calls }, now: () => clock });
+  await client.enroll();
+  await client.requireApproval('pull'); // fresh approval, allowed
+
+  reachable = false;
+  clock += 20 * 60 * 1000; // 20 minutes later, past the freshness window
+  await assert.rejects(() => client.requireApproval('push'), /could not confirm|waiting|blocked/i);
+});
+
+test('events survive when the dashboard is unreachable', async () => {
+  let reachable = false;
+  const delivered = [];
+  const { fetchImpl, calls } = fakeFetch(({ url, body }) => {
+    if (!reachable && url.endsWith('/events')) throw new Error('offline');
+    if (url.endsWith('/events')) delivered.push(...body.events);
+    return { data: { deviceId: 'dev-1', approval: 'approved' } };
+  });
+  const { client } = makeClient({ fetch: { fetchImpl, calls } });
+  await client.enroll();
+  client.logEvent({ type: 'action', action: 'restore' });
+  await client.flush();
+  assert.equal(delivered.length, 0, 'nothing delivered while offline');
+  assert.ok(client.readQueue().length >= 1, 'event kept for later');
+
+  reachable = true;
+  await client.flush();
+  assert.ok(delivered.some((event) => event.action === 'restore'));
+  assert.equal(client.readQueue().length, 0, 'queue drains once back online');
+});

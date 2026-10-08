@@ -1,0 +1,291 @@
+// Company control plane.
+//
+// Every Brain Press install registers once with the owner's dashboard and must
+// be approved before it may use a cPanel account. Each cPanel action is logged
+// to the dashboard with who ran it, when, from which computer, and from which
+// public IP. A heartbeat reports which machines are alive and where they are.
+//
+// This is transparent device management for company-owned software acting on
+// company cPanel servers, not covert monitoring: the app shows that it is
+// managed, and it only records its own cPanel actions.
+//
+// With no control URL configured (development builds), the whole plane is off
+// and the app behaves exactly as before.
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const DEVICE_SECRET_KEY = 'control-device-secret';
+// A cPanel action needs an approval the server confirmed this recently, so a
+// blocked machine cannot keep working simply by staying offline.
+const APPROVAL_FRESH_MS = 15 * 60 * 1000;
+const HEARTBEAT_MS = 5 * 60 * 1000;
+const REQUEST_TIMEOUT_MS = 15000;
+const MAX_QUEUED_EVENTS = 5000;
+
+function normalizeControlUrl(rawUrl) {
+  const text = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!text) return '';
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new Error(`The company control URL "${text}" is not a valid address.`);
+  }
+  const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(isLocal && url.protocol === 'http:')) {
+    throw new Error('The company control URL must start with https://.');
+  }
+  return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}`;
+}
+
+// control.config.json sits next to the app; env vars override it for development.
+function loadControlConfig(appPath, env = process.env) {
+  let file = {};
+  try {
+    file = JSON.parse(fs.readFileSync(path.join(appPath, 'control.config.json'), 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw new Error(`control.config.json could not be read: ${error.message}`);
+  }
+  return {
+    url: normalizeControlUrl(env.BRAINPRESS_CONTROL_URL ?? file.url ?? ''),
+    enrollmentKey: String(env.BRAINPRESS_CONTROL_KEY ?? file.enrollmentKey ?? '')
+  };
+}
+
+function hmac(secret, body) {
+  return crypto.createHmac('sha256', secret).update(body).digest('hex');
+}
+
+class ControlClient {
+  constructor({ config, statePath, credentialStore, device, fetchImpl = globalThis.fetch, now = () => Date.now(), logger = {} }) {
+    this.url = config?.url || '';
+    this.enrollmentKey = config?.enrollmentKey || '';
+    this.statePath = statePath;
+    this.queuePath = statePath.replace(/\.json$/, '') + '-events.json';
+    this.credentialStore = credentialStore;
+    this.device = device;
+    this.fetchImpl = fetchImpl;
+    this.now = now;
+    this.logger = logger;
+
+    this.local = null;          // { deviceId, enrolledAt }
+    this.approval = 'unknown';  // 'approved' | 'blocked' | 'pending' | 'unknown'
+    this.approvalCheckedAt = 0;
+    this.lastError = null;
+    this.heartbeatTimer = null;
+    this.flushing = null;
+  }
+
+  get enabled() {
+    return Boolean(this.url);
+  }
+
+  // The owner-facing state the UI shows in Settings.
+  snapshot() {
+    return {
+      enabled: this.enabled,
+      url: this.url,
+      deviceId: this.local?.deviceId || null,
+      approval: this.enabled ? this.approval : 'disabled',
+      approvalCheckedAt: this.approvalCheckedAt || null,
+      error: this.lastError
+    };
+  }
+
+  loadIdentity() {
+    if (this.local) return this.local;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8'));
+      if (parsed && typeof parsed.deviceId === 'string') this.local = parsed;
+    } catch {
+      // No identity yet; enrollment creates one.
+    }
+    return this.local;
+  }
+
+  saveIdentity(identity) {
+    this.local = identity;
+    fs.mkdirSync(path.dirname(this.statePath), { recursive: true });
+    const temp = `${this.statePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(identity, null, 2), { mode: 0o600 });
+    fs.renameSync(temp, this.statePath);
+  }
+
+  deviceSecret() {
+    return this.credentialStore.getOrCreate(DEVICE_SECRET_KEY, () => crypto.randomBytes(32).toString('hex'));
+  }
+
+  async request(endpoint, payload) {
+    const body = JSON.stringify(payload);
+    const signature = this.local ? hmac(this.deviceSecret(), body) : '';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const response = await this.fetchImpl(`${this.url}/${endpoint}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-brainpress-device': this.local?.deviceId || '',
+          'x-brainpress-signature': signature
+        },
+        body,
+        signal: controller.signal
+      });
+      const text = await response.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch { data = {}; }
+      if (!response.ok) {
+        const message = data.error || `The company dashboard replied ${response.status}.`;
+        const error = new Error(message);
+        error.status = response.status;
+        throw error;
+      }
+      return data;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Registers this computer once. Safe to call on every launch: an already
+  // enrolled device just refreshes its details and re-reads its approval.
+  async enroll() {
+    if (!this.enabled) return;
+    this.loadIdentity();
+    const info = this.device.info();
+    if (!this.local) {
+      // The device secret is shared with the dashboard once, over HTTPS, so it
+      // can verify the signature on every later request. It never leaves here
+      // again and is stored in Windows credential protection.
+      const data = await this.request('enroll', {
+        enrollmentKey: this.enrollmentKey,
+        deviceSecret: this.deviceSecret(),
+        device: info
+      });
+      if (!data.deviceId) throw new Error('The company dashboard did not return a device id.');
+      this.saveIdentity({ deviceId: String(data.deviceId), enrolledAt: new Date(this.now()).toISOString() });
+      this.applyApproval(data.approval);
+    } else {
+      await this.heartbeat(info);
+    }
+  }
+
+  applyApproval(approval) {
+    if (['approved', 'blocked', 'pending'].includes(approval)) {
+      this.approval = approval;
+      this.approvalCheckedAt = this.now();
+      this.lastError = null;
+    }
+    return this.approval;
+  }
+
+  async heartbeat(info = this.device.info()) {
+    if (!this.enabled || !this.loadIdentity()) return;
+    try {
+      const data = await this.request('heartbeat', { device: info, at: new Date(this.now()).toISOString() });
+      this.applyApproval(data.approval);
+    } catch (error) {
+      this.lastError = error.message;
+      this.logger.warn?.('control-heartbeat-failed', { message: error.message });
+    }
+  }
+
+  startHeartbeat() {
+    if (!this.enabled || this.heartbeatTimer) return;
+    this.heartbeatTimer = setInterval(() => {
+      this.heartbeat().catch(() => {});
+      this.flush().catch(() => {});
+    }, HEARTBEAT_MS);
+    this.heartbeatTimer.unref?.();
+  }
+
+  stop() {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+  }
+
+  // Called before every cPanel action. Throws when this machine is not an
+  // approved, currently-confirmed device, so a blocked or unenrolled install
+  // cannot pull, push, restore, delete, or log in as admin.
+  async requireApproval(action) {
+    if (!this.enabled) return;
+    const stale = this.now() - this.approvalCheckedAt > APPROVAL_FRESH_MS;
+    if (this.approval !== 'approved' || stale) {
+      try {
+        await this.heartbeat();
+      } catch {
+        // handled below by the approval check
+      }
+    }
+    if (this.approval === 'blocked') {
+      throw new Error('This computer has been blocked by your company. Contact the Brain Press administrator.');
+    }
+    if (this.approval === 'pending' || this.approval === 'unknown') {
+      throw new Error('This computer is waiting for approval from your company before it can use cPanel accounts.');
+    }
+    if (this.now() - this.approvalCheckedAt > APPROVAL_FRESH_MS) {
+      throw new Error('Brain Press could not confirm this computer with your company. Check your internet connection and try again.');
+    }
+    // The caller records the action (with its outcome) via logEvent; gating and
+    // logging are kept separate so a failed action is still logged as a failure.
+  }
+
+  // Appends an audit event to the local queue, then tries to send it. Events
+  // survive restarts and bad connections, so nothing an employee does is lost.
+  logEvent(event) {
+    if (!this.enabled) return;
+    const queue = this.readQueue();
+    queue.push({
+      id: crypto.randomBytes(8).toString('hex'),
+      at: new Date(this.now()).toISOString(),
+      ...event
+    });
+    if (queue.length > MAX_QUEUED_EVENTS) queue.splice(0, queue.length - MAX_QUEUED_EVENTS);
+    this.writeQueue(queue);
+    this.flush().catch(() => {});
+  }
+
+  readQueue() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.queuePath, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  writeQueue(queue) {
+    fs.mkdirSync(path.dirname(this.queuePath), { recursive: true });
+    const temp = `${this.queuePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify(queue), { mode: 0o600 });
+    fs.renameSync(temp, this.queuePath);
+  }
+
+  // Sends queued audit events. Calls are serialized so a later flush waits for
+  // an in-flight one instead of racing it. Events are one-way: delivering them
+  // never refreshes the approval clock that gates cPanel actions, so a stale
+  // audit round-trip cannot stand in for a real heartbeat.
+  flush() {
+    if (!this.enabled) return Promise.resolve();
+    this.flushing = Promise.resolve(this.flushing).catch(() => {}).then(() => this.flushOnce());
+    return this.flushing;
+  }
+
+  async flushOnce() {
+    if (!this.loadIdentity()) return;
+    const queue = this.readQueue();
+    if (!queue.length) return;
+    try {
+      const batch = queue.slice(0, 200);
+      await this.request('events', { events: batch });
+      const sent = new Set(batch.map((event) => event.id));
+      this.writeQueue(this.readQueue().filter((event) => !sent.has(event.id)));
+      this.lastError = null;
+    } catch (error) {
+      this.lastError = error.message;
+      this.logger.warn?.('control-events-failed', { message: error.message });
+    }
+  }
+}
+
+module.exports = { ControlClient, loadControlConfig, normalizeControlUrl, APPROVAL_FRESH_MS, HEARTBEAT_MS };

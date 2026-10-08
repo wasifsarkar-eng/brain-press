@@ -1,0 +1,8 @@
+# Never serve the config (secrets) or the shared library directly.
+<FilesMatch "^(config\.php|config\.example\.php|lib\.php)$">
+  Require all denied
+</FilesMatch>
+
+# api.php reads the action from the path (api.php/enroll). Make sure PATH_INFO
+# is available; harmless where it already is.
+AcceptPathInfo On

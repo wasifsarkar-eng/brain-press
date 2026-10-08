@@ -1,0 +1,5 @@
+{
+  "_comment": "Copy this to control.config.json before building the installer you give to employees. With this file present, every install must be approved in your dashboard before it can use cPanel, and all cPanel actions are reported there. Without it, Brain Press is unmanaged (use that for your own development build).",
+  "url": "https://yourdomain.com/brainpress/api.php",
+  "enrollmentKey": "paste-the-same-long-random-string-as-in-server-config.php"
+}
