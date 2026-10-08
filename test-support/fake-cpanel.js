@@ -82,4 +82,30 @@ function startFakeCpanel({ homePath, username, password, toolPaths = [] }) {
   });
 }
 
-module.exports = { findBash, startFakeCpanel, toMsysPath };
+// A stand-in for cPanel's `uapi` command: the Mysql and DomainInfo calls
+// Brain Press makes when publishing, run against the test host database.
+function writeFakeUapi(directory, { port, rootPassword, prefix = 'account_', domain = 'example.test' }) {
+  fs.mkdirSync(directory, { recursive: true });
+  const script = `#!/bin/bash
+mod="$2"; fn="$3"; shift 3
+declare -A A
+for kv in "$@"; do v="\${kv#*=}"; A["\${kv%%=*}"]=$(printf '%b' "\${v//%/\\\\x}"); done
+sql() { mariadb --no-defaults -uroot -p${rootPassword} -h127.0.0.1 -P${port} -e "$1" >/dev/null 2>&1; }
+ok() { printf '{"result":{"status":1,"errors":null,"data":%s}}\\n' "\${1:-null}"; }
+err() { printf '{"result":{"status":0,"errors":["%s"],"data":null}}\\n' "$1"; }
+case "$mod $fn" in
+  "Mysql get_restrictions") ok '{"prefix":"${prefix}","max_database_name_length":64,"max_username_length":32}' ;;
+  "Mysql create_database") sql "CREATE DATABASE \\\`\${A[name]}\\\`" && ok || err "The database already exists." ;;
+  "Mysql create_user") sql "CREATE USER '\${A[name]}'@'%' IDENTIFIED BY '\${A[password]}'" && ok || err "The user already exists." ;;
+  "Mysql set_privileges_on_database") sql "GRANT \${A[privileges]} ON \\\`\${A[database]}\\\`.* TO '\${A[user]}'@'%'" && ok || err "Could not grant." ;;
+  "Mysql delete_user") sql "DROP USER '\${A[name]}'@'%'"; ok ;;
+  "Mysql delete_database") sql "DROP DATABASE \\\`\${A[name]}\\\`"; ok ;;
+  "DomainInfo domains_data") ok "{\\"main_domain\\":{\\"domain\\":\\"${domain}\\",\\"documentroot\\":\\"$HOME/public_html\\"},\\"addon_domains\\":[],\\"sub_domains\\":[]}" ;;
+  *) err "Unknown function $mod::$fn" ;;
+esac
+`;
+  fs.writeFileSync(path.join(directory, 'uapi'), script.replace(/\r\n/g, '\n'));
+  return directory;
+}
+
+module.exports = { findBash, startFakeCpanel, toMsysPath, writeFakeUapi };

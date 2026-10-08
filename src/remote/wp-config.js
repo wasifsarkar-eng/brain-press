@@ -108,9 +108,36 @@ function adaptWpConfigForLocal(content, { database, user, password, host, port, 
   // Live-only settings that break a plain-HTTP localhost copy.
   if (DEFINE_PATTERN('FORCE_SSL_ADMIN').test(text)) text = replaceOrCollect(text, 'FORCE_SSL_ADMIN', false, []);
   if (DEFINE_PATTERN('COOKIE_DOMAIN').test(text)) text = replaceOrCollect(text, 'COOKIE_DOMAIN', false, []);
-  if (!missing.length) return text;
+  return insertDefinitions(text, missing, 'Brain Press local settings');
+}
 
-  const block = `/* Brain Press local settings */\n${missing.join('\n')}\n`;
+const SALT_NAMES = ['AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT'];
+
+// The wp-config.php for the first publish of a site made on this computer:
+// the cPanel database, the live URL, debugging off, and new keys and salts so
+// local login cookies are not valid on the live site.
+function adaptWpConfigForServer(content, { database, user, password, host = 'localhost', url, salts }) {
+  parseWpConfig(content);
+  if (!Array.isArray(salts) || salts.length !== SALT_NAMES.length) throw new Error('Eight new keys and salts are needed.');
+  let text = String(content);
+  const missing = [];
+  text = replaceOrCollect(text, 'DB_NAME', database, missing);
+  text = replaceOrCollect(text, 'DB_USER', user, missing);
+  text = replaceOrCollect(text, 'DB_PASSWORD', password, missing);
+  text = replaceOrCollect(text, 'DB_HOST', host, missing);
+  text = replaceOrCollect(text, 'WP_HOME', url, missing);
+  text = replaceOrCollect(text, 'WP_SITEURL', url, missing);
+  text = replaceOrCollect(text, 'WP_ENVIRONMENT_TYPE', 'production', missing);
+  for (const name of ['WP_DEBUG', 'WP_DEBUG_LOG', 'WP_DEBUG_DISPLAY']) {
+    if (DEFINE_PATTERN(name).test(text)) text = replaceOrCollect(text, name, false, []);
+  }
+  SALT_NAMES.forEach((name, index) => { text = replaceOrCollect(text, name, salts[index], missing); });
+  return insertDefinitions(text, missing, 'Brain Press server settings');
+}
+
+function insertDefinitions(text, missing, label) {
+  if (!missing.length) return text;
+  const block = `/* ${label} */\n${missing.join('\n')}\n`;
   const markers = [/\/\*\s*That's all, stop editing!/i, /require_once\s*\(?\s*ABSPATH\s*\.\s*['"]wp-settings\.php['"]/];
   for (const marker of markers) {
     const match = text.match(marker);
@@ -119,4 +146,23 @@ function adaptWpConfigForLocal(content, { database, user, password, host, port, 
   return text.replace(/<\?php[^\S\n]*\n?/, (opening) => `${opening.trimEnd()}\n${block}`);
 }
 
-module.exports = { adaptWpConfigForLocal, parseDbHost, parseWpConfig, phpLiteral };
+// WordPress's standard rewrite rules for a site at a URL path such as
+// "project1", so permalinks work in a sub-folder.
+function wordpressHtaccess(urlPath) {
+  const base = urlPath ? `/${urlPath}/` : '/';
+  return [
+    '# BEGIN WordPress',
+    '<IfModule mod_rewrite.c>',
+    'RewriteEngine On',
+    `RewriteBase ${base}`,
+    'RewriteRule ^index\\.php$ - [L]',
+    'RewriteCond %{REQUEST_FILENAME} !-f',
+    'RewriteCond %{REQUEST_FILENAME} !-d',
+    `RewriteRule . ${base}index.php [L]`,
+    '</IfModule>',
+    '# END WordPress',
+    ''
+  ].join('\n');
+}
+
+module.exports = { adaptWpConfigForLocal, adaptWpConfigForServer, parseDbHost, parseWpConfig, phpLiteral, wordpressHtaccess };

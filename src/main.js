@@ -292,7 +292,7 @@ function registerHandlers() {
 
   ipcMain.handle('menu:context', (_event, context) => {
     const site = context?.site && typeof context.site === 'object'
-      ? { id: String(context.site.id || ''), running: Boolean(context.site.running), linked: Boolean(context.site.linked) }
+      ? { id: String(context.site.id || ''), running: Boolean(context.site.running), linked: Boolean(context.site.linked), publishable: Boolean(context.site.publishable) }
       : null;
     menuContext = { view: ['accounts', 'sites', 'settings'].includes(context?.view) ? context.view : 'accounts', site };
     updateMenu();
@@ -303,7 +303,7 @@ function registerHandlers() {
     if (!site) return;
     const running = runtimeManager.php.getSiteStatus(site.id).running;
     const position = Number.isFinite(x) && Number.isFinite(y) ? { x: Math.round(x), y: Math.round(y) } : {};
-    Menu.buildFromTemplate(buildSiteContextTemplate({ id: site.id, running, linked: Boolean(site.remote) }, sendCommand)).popup({ window: mainWindow, ...position });
+    Menu.buildFromTemplate(buildSiteContextTemplate({ id: site.id, running, linked: Boolean(site.remote), publishable: !site.remote && state.accounts.length > 0 }, sendCommand)).popup({ window: mainWindow, ...position });
   });
 
   ipcMain.handle('runtime:status', async () => {
@@ -493,6 +493,24 @@ function registerHandlers() {
       onProgress: (event) => sendProgress('push', event)
     });
     return { ...(await publicState()), backup: result.backup, warnings: result.warnings };
+  });
+
+  ipcMain.handle('remote:publish-targets', async (_event, accountId, remotePath) => syncManager.publishTargets(requireAccount(accountId).id, remotePath ? String(remotePath) : null));
+
+  ipcMain.handle('site:publish', async (_event, siteId, options) => {
+    const database = options?.database?.mode === 'existing'
+      ? { mode: 'existing', name: String(options.database.name || '').trim(), user: String(options.database.user || '').trim(), password: String(options.database.password || '') }
+      : { mode: 'create' };
+    const result = await syncManager.publish(requireSite(siteId), {
+      accountId: requireAccount(options?.accountId).id,
+      path: String(options?.path || ''),
+      url: String(options?.url || '').trim(),
+      database,
+      confirmation: String(options?.confirmation || ''),
+      onProgress: (event) => sendProgress('publish', event)
+    });
+    refreshSites();
+    return { ...(await publicState()), database: result.database, warnings: result.warnings };
   });
 
   ipcMain.handle('site:restore', async (_event, siteId, backupId, confirmation) => {

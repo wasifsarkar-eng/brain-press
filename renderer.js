@@ -179,7 +179,7 @@ function closeDialog(value = null) {
 
 function showDialogError(message) {
   const error = $('#action-error');
-  error.textContent = message;
+  error.textContent = cleanIpcError(message);
   error.hidden = false;
 }
 
@@ -207,12 +207,18 @@ ui.dialog.addEventListener('cancel', (event) => {
   closeDialog(null);
 });
 
+// Electron prefixes errors from the main process with
+// "Error invoking remote method 'site:push': RemoteCommandError: ".
+function cleanIpcError(error) {
+  return String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:[A-Za-z]*Error: )?/, '');
+}
+
 function alertDialog(title, message, kicker = 'Please review') {
   return openDialog({
     kicker,
     title,
     submitLabel: 'OK',
-    body: `<p class="dialog-text preline">${escapeHtml(message)}</p>`
+    body: `<p class="dialog-text preline">${escapeHtml(cleanIpcError(message))}</p>`
   });
 }
 
@@ -314,7 +320,7 @@ function renderToolbar() {
   toggle.disabled = !site || siteBusy;
   $('[data-tool="open"]', tools).disabled = !site?.running;
   $('[data-tool="admin"]', tools).disabled = !site || siteBusy;
-  $('[data-tool="push"]', tools).disabled = !site?.remote || !accountForSite(site);
+  $('[data-tool="push"]', tools).disabled = !canPush(site);
   $('#toolbar-site').textContent = site ? site.name : 'No site selected';
   renderDatabasePill();
 }
@@ -329,7 +335,7 @@ function renderDatabasePill() {
 let lastMenuContext = '';
 function syncMenuContext() {
   const site = selectedSite();
-  const context = { view, site: site ? { id: site.id, running: Boolean(site.running), linked: Boolean(site.remote && accountForSite(site)) } : null };
+  const context = { view, site: site ? { id: site.id, running: Boolean(site.running), linked: Boolean(site.remote && accountForSite(site)), publishable: !site.remote && state.accounts.length > 0 } : null };
   const serialized = JSON.stringify(context);
   if (serialized === lastMenuContext) return;
   lastMenuContext = serialized;
@@ -424,10 +430,21 @@ function renderSites() {
   renderDetail();
 }
 
+// A linked site pushes to its server; a local-only site can be published to
+// any configured account.
+function canPush(site) {
+  if (!site) return false;
+  return site.remote ? Boolean(accountForSite(site)) : state.accounts.length > 0;
+}
+
 function renderRemoteSection(site) {
   if (!site.remote) {
+    const hasAccounts = state.accounts.length > 0;
     return `<section class="detail-section"><div class="section-title"><strong>${icon('server')}cPanel</strong><span class="badge">Local only</span></div>
-      <p class="detail-note">This site was created locally. Pull a project from a cPanel account to get a site you can push back.</p></section>`;
+      <p class="detail-note">${hasAccounts
+        ? 'This site was created on this computer. Publish it to a new or empty folder on a cPanel account; after that, Push updates it like a pulled site.'
+        : 'This site was created on this computer. Add a cPanel account to publish it.'}</p>
+      <div class="panel-actions"><button class="button button-primary button-small" data-action="push" type="button"${hasAccounts ? '' : ' disabled'}>${icon('upload')}Publish to cPanel…</button></div></section>`;
   }
   const account = accountForSite(site);
   const history = (site.remote.history || []).slice(0, 6).map((entry) => `
@@ -440,7 +457,7 @@ function renderRemoteSection(site) {
       <dt>Account</dt><dd>${escapeHtml(account?.label || `${site.remote.username}@${site.remote.host}`)}</dd>
       <dt>Folder</dt><dd class="selectable">${escapeHtml(site.remote.path)}</dd>
       <dt>Live URL</dt><dd><button class="link-button" data-action="open-live" type="button">${escapeHtml(site.remote.url)} ↗</button></dd>
-      <dt>Pulled</dt><dd>${escapeHtml(formatDate(site.remote.pulledAt))}</dd>
+      ${site.remote.publishedAt ? `<dt>Published</dt><dd>${escapeHtml(formatDate(site.remote.publishedAt))}</dd>` : `<dt>Pulled</dt><dd>${escapeHtml(formatDate(site.remote.pulledAt))}</dd>`}
       <dt>Pushed</dt><dd>${escapeHtml(formatDate(site.remote.lastPushedAt))}</dd>
     </dl>
     <div class="panel-actions">
@@ -872,7 +889,138 @@ async function openPushDialog(site) {
     notify(`Pushed. Server backup ${result.backup} can be restored from the site's history.`);
     if (result.warnings?.length) alertDialog('Pushed with notes', result.warnings.join('\n'), 'Push complete');
   } catch (error) {
-    alertDialog('The push did not finish', `${error.message}\n\nIf the server was partly updated, use Restore in the site's history.`, 'Push failed');
+    // A push that failed after the server backup adds a history entry with Restore.
+    await refreshState().catch(() => {});
+    render();
+    alertDialog('The push did not finish', `${cleanIpcError(error)}\n\nIf the server was partly updated, use Restore in the site's history.`, 'Push failed');
+  }
+}
+
+const PUBLISH_FOLDER_STATES = {
+  missing: ['ok', 'New folder. Brain Press creates it.'],
+  empty: ['ok', 'Empty folder. Brain Press publishes into it.'],
+  nonempty: ['error', 'This folder already has files. Brain Press only publishes into a new or empty folder.'],
+  notdir: ['error', 'That path is a file on the server, not a folder.'],
+  noparent: ['error', 'The folder that should contain it does not exist on the server.'],
+  symlink: ['error', 'Part of this path is a symbolic link. Choose another folder.']
+};
+
+async function openPublishDialog(site) {
+  if (!state.accounts.length) {
+    alertDialog('Add a cPanel account first', 'Publishing needs a cPanel account with SSH access. Add one under cPanel accounts.', 'Publish to cPanel');
+    return;
+  }
+  let targets = null;
+  let checkTimer = null;
+  let checkSeq = 0;
+  let urlEdited = false;
+  const options = await openDialog({
+    kicker: 'Publish to cPanel',
+    title: `Publish ${site.name}`,
+    submitLabel: 'Publish',
+    danger: true,
+    body: `
+      <p class="dialog-text">Uploads this site's files and database to a <strong>new or empty folder</strong> on the server. Brain Press never publishes over existing files or database tables.</p>
+      <div class="field-grid">
+        <label class="field wide"${state.accounts.length > 1 ? '' : ' hidden'}><span>cPanel account</span><select name="accountId">${state.accounts.map((account) => `<option value="${escapeHtml(account.id)}">${escapeHtml(account.label)}</option>`).join('')}</select></label>
+        <label class="field wide"><span>Folder on the server</span><input name="path" required autocomplete="off" spellcheck="false" /><small class="field-hint" data-publish-state>Checking…</small></label>
+        <label class="field wide"><span>Live URL</span><input name="url" required autocomplete="off" spellcheck="false" placeholder="https://example.com/${escapeHtml(site.slug)}" /><small class="field-hint">Links in the database are rewritten to this address.</small></label>
+      </div>
+      <fieldset class="scope-list"><legend>Database</legend>
+        <div class="choice-list" role="radiogroup">
+          <label class="choice-row"><input type="radio" name="dbMode" value="create" checked /><span><strong>Create a new database</strong><small data-create-hint>Brain Press creates a database and user in cPanel.</small></span></label>
+          <label class="choice-row"><input type="radio" name="dbMode" value="existing" /><span><strong>Use an existing database</strong><small>One you made in cPanel. It must have no tables starting with ${escapeHtml(site.database?.tablePrefix || 'wp_')}.</small></span></label>
+        </div>
+        <div class="field-grid" data-existing-db hidden>
+          <label class="field"><span>Database name</span><input name="dbName" autocomplete="off" spellcheck="false" /></label>
+          <label class="field"><span>Database user</span><input name="dbUser" autocomplete="off" spellcheck="false" /></label>
+          <label class="field wide"><span>Database password</span><input name="dbPassword" type="password" autocomplete="off" /></label>
+        </div>
+      </fieldset>
+      <div class="field-grid"><label class="field wide"><span>Type <code class="confirm-term" data-confirm-term></code> to confirm</span><input name="confirmation" autocomplete="off" required /></label></div>`,
+    onOpen: (body) => {
+      const submit = $('#action-submit');
+      const accountSelect = $('select[name="accountId"]', body);
+      const pathInput = $('input[name="path"]', body);
+      const urlInput = $('input[name="url"]', body);
+      const stateHint = $('[data-publish-state]', body);
+      const createRadio = $('input[name="dbMode"][value="create"]', body);
+      const existingRadio = $('input[name="dbMode"][value="existing"]', body);
+      const account = () => state.accounts.find((entry) => entry.id === accountSelect.value) || state.accounts[0];
+      const syncDatabaseMode = () => { $('[data-existing-db]', body).hidden = !existingRadio.checked; };
+      const syncConfirm = () => { $('[data-confirm-term]', body).textContent = pathInput.value.trim().replace(/\/+$/, '').split('/').pop() || '…'; };
+      const check = () => {
+        clearTimeout(checkTimer);
+        submit.disabled = true;
+        stateHint.textContent = 'Checking the folder on the server…';
+        stateHint.dataset.tone = '';
+        const seq = ++checkSeq;
+        checkTimer = setTimeout(async () => {
+          try {
+            const result = await bridge.publishTargets(account().id, pathInput.value.trim());
+            if (seq !== checkSeq) return;
+            targets = result;
+            const [tone, text] = PUBLISH_FOLDER_STATES[result.folderState] || ['error', 'Brain Press could not check this folder.'];
+            stateHint.textContent = text;
+            stateHint.dataset.tone = tone;
+            if (!urlEdited && result.suggestedUrl) urlInput.value = result.suggestedUrl;
+            createRadio.disabled = !result.canCreateDatabase;
+            $('[data-create-hint]', body).textContent = result.canCreateDatabase
+              ? `Brain Press creates a database and user in cPanel${result.databaseRules?.prefix ? ` (names start with ${result.databaseRules.prefix})` : ''}.`
+              : 'Not available: cPanel\'s uapi command cannot be used over SSH on this account.';
+            if (!result.canCreateDatabase && createRadio.checked) {
+              existingRadio.checked = true;
+              syncDatabaseMode();
+            }
+            submit.disabled = tone !== 'ok';
+          } catch (error) {
+            if (seq !== checkSeq) return;
+            targets = null;
+            stateHint.textContent = cleanIpcError(error);
+            stateHint.dataset.tone = 'error';
+          }
+        }, 500);
+      };
+      pathInput.value = `${account().webRoots?.[0] || 'public_html'}/${site.slug}`;
+      syncConfirm();
+      pathInput.addEventListener('input', () => { syncConfirm(); check(); });
+      accountSelect.addEventListener('change', check);
+      urlInput.addEventListener('input', () => { urlEdited = true; });
+      body.addEventListener('change', (event) => { if (event.target.name === 'dbMode') syncDatabaseMode(); });
+      check();
+    },
+    onSubmit: (form) => {
+      const data = new FormData(form);
+      const folder = String(data.get('path') || '').trim().replace(/\/+$/, '');
+      const term = folder.split('/').pop();
+      if (!targets || !['missing', 'empty'].includes(targets.folderState)) throw new Error('Choose a new or empty folder on the server.');
+      if (String(data.get('confirmation') || '').trim() !== term) throw new Error(`Type ${term} exactly to confirm.`);
+      const mode = data.get('dbMode') === 'existing' ? 'existing' : 'create';
+      const database = mode === 'existing'
+        ? { mode, name: String(data.get('dbName') || '').trim(), user: String(data.get('dbUser') || '').trim(), password: String(data.get('dbPassword') || '') }
+        : { mode };
+      if (mode === 'existing' && (!database.name || !database.user || !database.password)) throw new Error('Enter the database name, user, and password.');
+      return {
+        accountId: String(data.get('accountId') || state.accounts[0].id),
+        path: folder,
+        url: String(data.get('url') || '').trim(),
+        database,
+        confirmation: term
+      };
+    }
+  });
+  clearTimeout(checkTimer);
+  checkSeq += 1;
+  if (!options) return;
+  try {
+    const result = await runOperation(`Publishing ${site.name}`, () => bridge.publishSite(site.id, options));
+    applyState(result);
+    render();
+    notify(`Published to ${options.path}. Push sends later changes.`);
+    if (result.warnings?.length) alertDialog('Published with notes', result.warnings.join('\n'), 'Publish complete');
+  } catch (error) {
+    await refreshState().catch(() => {});
+    alertDialog('The publish did not finish', cleanIpcError(error), 'Publish failed');
   }
 }
 
@@ -1208,7 +1356,7 @@ async function runSiteAction(action, target, siteId = selectedSiteId) {
         if (confirmed) await loadPlugins(site, () => bridge.deactivateAllPlugins(site.id));
         return;
       }
-      case 'push': await openPushDialog(site); return;
+      case 'push': await (site.remote ? openPushDialog(site) : openPublishDialog(site)); return;
       case 'refresh': await openRefreshDialog(site); return;
       case 'delete': await openDeleteDialog(site); return;
       case 'backups': await bridge.openBackups(site.id); return;

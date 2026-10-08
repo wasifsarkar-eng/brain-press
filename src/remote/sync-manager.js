@@ -5,11 +5,11 @@ const zlib = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 const tar = require('tar');
 const { assertPathInAccount, findAccountForLink } = require('./accounts');
-const { HostKeyError, SshSession } = require('./ssh-session');
+const { HostKeyError, RemoteCommandError, SshSession } = require('./ssh-session');
 const { SessionPool } = require('./session-pool');
-const { MysqlCompatTransform } = require('./sql-compat');
+const { MysqlCompatTransform, serverTableNamer } = require('./sql-compat');
 const { buildUrlRewrite, parseSiteUrl } = require('./url-rewrite');
-const { adaptWpConfigForLocal, parseWpConfig } = require('./wp-config');
+const { adaptWpConfigForLocal, adaptWpConfigForServer, parseDbHost, parseWpConfig, wordpressHtaccess } = require('./wp-config');
 const scripts = require('./remote-scripts');
 const { normalizeRemotePath, remoteProjectKey } = require('./shell');
 const { localSiteUrl } = require('../runtime/site-manager');
@@ -38,7 +38,7 @@ function tabbedRows(text) {
 }
 
 function parseStats(stdout) {
-  const stats = { serverVersion: null, siteUrl: null, home: null, posts: null, comments: null, users: null, tables: null };
+  const stats = { serverVersion: null, siteUrl: null, home: null, posts: null, comments: null, users: null, tables: null, tableNames: [] };
   for (const [label, ...values] of tabbedRows(stdout)) {
     if (label === 'VERSION') stats.serverVersion = values[0] || null;
     else if (label === 'SITEURL') stats.siteUrl = values[0] || null;
@@ -46,6 +46,7 @@ function parseStats(stdout) {
     else if (label === 'POSTS') stats.posts = { count: Number(values[0]), lastModified: values[1] || '' };
     else if (label === 'COMMENTS') stats.comments = { count: Number(values[0]), lastDate: values[1] || '' };
     else if (label === 'USERS') stats.users = Number(values[0]);
+    else if (label === 'TABLE_NAME') stats.tableNames.push(values[0]);
     else if (label === 'TABLES') stats.tables = { site: Number(values[0]), other: Number(values[1]), bytes: Number(values[2]) };
   }
   return stats;
@@ -77,6 +78,81 @@ function baselineFrom(stats) {
   return { posts: stats.posts, comments: stats.comments, users: stats.users, recordedAt: new Date().toISOString() };
 }
 
+// Domains and their document roots from cPanel's DomainInfo::domains_data, as
+// folders relative to the home directory.
+function parseDomainRoots(data, home) {
+  const roots = new Map();
+  const visit = (value) => {
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    if (typeof value.domain === 'string' && typeof value.documentroot === 'string' && home) {
+      const root = value.documentroot.replace(/\/+$/, '');
+      if (root.startsWith(`${home}/`) && !roots.has(value.domain.toLowerCase())) {
+        roots.set(value.domain.toLowerCase(), { domain: value.domain.toLowerCase(), folder: root.slice(home.length + 1) });
+      }
+    }
+    Object.values(value).forEach(visit);
+  };
+  visit(data);
+  return [...roots.values()];
+}
+
+// The live URL of a folder: the domain whose document root holds it most
+// closely, plus the rest of the path.
+function suggestLiveUrl(domains, folder) {
+  let best = null;
+  for (const entry of domains) {
+    if ((folder === entry.folder || folder.startsWith(`${entry.folder}/`)) && (!best || entry.folder.length > best.folder.length)) best = entry;
+  }
+  if (!best) return null;
+  const rest = folder.slice(best.folder.length).replace(/^\//, '');
+  return `https://${best.domain}${rest ? `/${rest}` : ''}`;
+}
+
+function uapiData(stdout, action) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(stdout).trim());
+  } catch {
+    throw new Error(`cPanel gave an unreadable answer when asked to ${action}.`);
+  }
+  const result = parsed?.result || parsed;
+  if (Number(result?.status) !== 1) {
+    const reason = [].concat(result?.errors || []).filter(Boolean).join(' ');
+    throw new Error(`cPanel could not ${action}${reason ? `: ${reason}` : '.'}`);
+  }
+  return result.data;
+}
+
+const ALPHANUMERIC = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+
+function randomAlphanumeric(length) {
+  return Array.from(crypto.randomBytes(length), (byte) => ALPHANUMERIC[byte % ALPHANUMERIC.length]).join('');
+}
+
+// Letters and digits only, so it needs no escaping anywhere it travels, with
+// every character class cPanel's password strength check looks for.
+function databasePassword() {
+  for (;;) {
+    const password = randomAlphanumeric(28);
+    if (/[A-Z]/.test(password) && /[a-z]/.test(password) && /\d/.test(password)) return password;
+  }
+}
+
+// The account's database prefix (such as "acct_"), a name from the site, and
+// a random tail so a second publish never collides with the first.
+function databaseNameFor(site, { prefix = '', maxDatabase = 64, maxUser = 32 } = {}) {
+  const tail = randomAlphanumeric(4).toLowerCase();
+  const room = Math.max(1, Math.min(maxDatabase, maxUser) - prefix.length - tail.length - 1);
+  const base = String(site.slug || site.name || 'site').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, room) || 'wp';
+  return `${prefix}${base}_${tail}`;
+}
+
+const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
+
 async function sha256File(filePath) {
   const hash = crypto.createHash('sha256');
   await pipeline(fs.createReadStream(filePath), hash);
@@ -84,7 +160,10 @@ async function sha256File(filePath) {
 }
 
 class SyncManager {
-  constructor({ runtime, siteManager, getAccounts, onAccountsChanged, logger, sessionFactory }) {
+  // publishDatabaseHost is DB_HOST for sites published with Brain Press; cPanel
+  // databases are always on localhost, tests point it elsewhere.
+  constructor({ runtime, siteManager, getAccounts, onAccountsChanged, logger, sessionFactory, publishDatabaseHost = 'localhost' }) {
+    this.publishDatabaseHost = publishDatabaseHost;
     this.runtime = runtime;
     this.siteManager = siteManager;
     this.getAccounts = getAccounts;
@@ -522,11 +601,14 @@ class SyncManager {
     }, paths);
   }
 
-  async buildDatabaseFile(site, rewrite, outputPath) {
+  // `serverTables` are the site's tables as the server spells them; local
+  // MariaDB on Windows lower-cases table names, the server may not.
+  async buildDatabaseFile(site, rewrite, outputPath, { prefix, serverTables = [] }) {
     await this.runtime.database.start();
     const exported = `${outputPath}.raw.sql`;
     await this.runtime.wpcli.rewriteUrls(site.folderPath, rewrite, { exportPath: exported });
-    await pipeline(fs.createReadStream(exported), new MysqlCompatTransform(), zlib.createGzip(), fs.createWriteStream(outputPath));
+    const tableName = serverTableNamer(prefix, serverTables);
+    await pipeline(fs.createReadStream(exported), new MysqlCompatTransform({ tableName }), zlib.createGzip(), fs.createWriteStream(outputPath));
     fs.rmSync(exported, { force: true });
   }
 
@@ -590,7 +672,10 @@ class SyncManager {
         if (selected.database) {
           progress('Preparing the database for the server', null);
           const databaseFile = path.join(transfer, 'database.sql.gz');
-          await this.buildDatabaseFile(site, buildUrlRewrite({ from: localSiteUrl(site), to: site.remote.url }), databaseFile);
+          await this.buildDatabaseFile(site, buildUrlRewrite({ from: localSiteUrl(site), to: site.remote.url }), databaseFile, {
+            prefix: inspection.config.tablePrefix,
+            serverTables: inspection.stats.tableNames
+          });
           databaseRemote = `${REMOTE_ROOT}/tmp/${operation}-database.sql.gz`;
           remoteUploads.push(databaseRemote);
           progress('Uploading the database', 0);
@@ -601,16 +686,26 @@ class SyncManager {
         const key = remoteProjectKey(site.remote.path);
         const backupDir = `${REMOTE_ROOT}/backups/${key}/${operation}`;
         progress('Backing up the server, then applying your changes', null);
-        const applied = Object.fromEntries(tabbedRows((await session.runScript(scripts.applyScript({
-          sitePath: site.remote.path,
-          backupDir,
-          paths,
-          filesArchive: filesRemote,
-          databaseFile: databaseRemote,
-          db: inspection.config,
-          prefix: inspection.config.tablePrefix,
-          projectBackupRoot: `${REMOTE_ROOT}/backups/${key}`
-        }))).stdout));
+        let applied;
+        try {
+          applied = Object.fromEntries(tabbedRows((await session.runScript(scripts.applyScript({
+            sitePath: site.remote.path,
+            backupDir,
+            paths,
+            filesArchive: filesRemote,
+            databaseFile: databaseRemote,
+            db: inspection.config,
+            prefix: inspection.config.tablePrefix,
+            projectBackupRoot: `${REMOTE_ROOT}/backups/${key}`
+          }))).stdout));
+        } catch (error) {
+          // Exit codes 76 and 77 come after the server backup was taken, so the
+          // history gets an entry whose Restore button puts the server back.
+          if (error instanceof RemoteCommandError && [76, 77].includes(error.code)) {
+            this.recordFailedPush(site, { operation, scopes: PUSH_SCOPES.filter((scope) => selected[scope]), account });
+          }
+          throw error;
+        }
 
         let localCopy = null;
         if (selected.database) {
@@ -648,6 +743,220 @@ class SyncManager {
         if (remoteUploads.length) await session.runScript(scripts.removeFilesScript(remoteUploads)).catch(() => {});
       }
     }));
+  }
+
+  // What the publish dialog needs: the folder's state, cPanel's domains (for
+  // the live URL), and whether Brain Press can create a database itself.
+  async publishTargets(accountId, remotePath) {
+    const account = this.account(accountId);
+    const sitePath = remotePath ? assertPathInAccount(account, remotePath) : null;
+    return this.pool.run(account, (session) => this.publishTargetsWith(account, session, sitePath));
+  }
+
+  async publishTargetsWith(account, session, sitePath) {
+    const rows = Object.fromEntries(tabbedRows((await session.runScript(scripts.publishTargetsScript(sitePath))).stdout)
+      .map(([label, ...values]) => [label, values.join('\t')]));
+    let domains = [];
+    try {
+      domains = parseDomainRoots(uapiData(rows.DOMAINS, 'list the domains'), rows.HOME);
+    } catch {}
+    let database = null;
+    try {
+      const data = uapiData(rows.MYSQL, 'read the database rules');
+      database = {
+        prefix: String(data?.prefix || ''),
+        maxDatabase: Number(data?.max_database_name_length) || 64,
+        maxUser: Number(data?.max_username_length) || 32
+      };
+    } catch {}
+    return {
+      accountId: account.id,
+      webRoots: account.webRoots,
+      path: sitePath,
+      folderState: rows.STATE || null,
+      domains,
+      suggestedUrl: sitePath ? suggestLiveUrl(domains, sitePath) : null,
+      canCreateDatabase: Boolean(database),
+      databaseRules: database
+    };
+  }
+
+  publishPaths(site) {
+    return fs.readdirSync(site.folderPath)
+      .filter((entry) => !NEVER_SYNC_ROOT.has(entry) && !NEVER_PUSH_ANYWHERE.has(entry) && entry !== 'README.md');
+  }
+
+  async createCpanelDatabase(session, site, rules) {
+    const name = databaseNameFor(site, rules);
+    const password = databasePassword();
+    const run = async (fn, args, action) => uapiData((await session.runScript(scripts.uapiScript('Mysql', fn, args))).stdout, action);
+    await run('create_database', { name }, `create the database ${name}`);
+    const created = { database: name, user: name, password, connection: parseDbHost(this.publishDatabaseHost) };
+    try {
+      // uapi takes the password as an argument; it is used only by this one
+      // database user and is written to the site's wp-config.php anyway.
+      await run('create_user', { name, password }, `create the database user ${name}`);
+      try {
+        await run('set_privileges_on_database', { user: name, database: name, privileges: 'ALL PRIVILEGES' }, 'grant the user access');
+      } catch {
+        await run('set_privileges_on_database', { user: name, database: name, privileges: 'SELECT,INSERT,UPDATE,DELETE,CREATE,DROP,ALTER,INDEX,REFERENCES' }, 'grant the user access');
+      }
+    } catch (error) {
+      await this.dropCpanelDatabase(session, created);
+      throw error;
+    }
+    return created;
+  }
+
+  async dropCpanelDatabase(session, created) {
+    for (const [fn, args] of [['delete_user', { name: created.user }], ['delete_database', { name: created.database }]]) {
+      await session.runScript(scripts.uapiScript('Mysql', fn, args)).catch(() => {});
+    }
+  }
+
+  // Puts a site made on this computer onto cPanel for the first time and links
+  // it, so later changes go through the normal push. The target must be a new
+  // or empty folder inside the account's web folders, and the database must
+  // have no tables with the site's prefix: nothing existing is overwritten.
+  async publish(site, { accountId, path: remotePath, url, database = { mode: 'create' }, confirmation, onProgress = () => {} } = {}) {
+    if (site.remote) throw new Error(`${site.name} is already linked to ${site.remote.path}. Use Push to update it.`);
+    const account = this.account(accountId);
+    const sitePath = assertPathInAccount(account, remotePath);
+    if (!sitePath.split('/').every((segment) => SAFE_SEGMENT.test(segment))) {
+      throw new Error('Folder names can use letters, numbers, dots, hyphens, and underscores.');
+    }
+    const live = parseSiteUrl(url);
+    if (!live.segments.every((segment) => SAFE_SEGMENT.test(segment))) throw new Error('The live URL path can use letters, numbers, dots, hyphens, and underscores.');
+    const folderName = sitePath.split('/').pop();
+    if (String(confirmation || '').trim() !== folderName) throw new Error(`Type ${folderName} to confirm the publish.`);
+    const localConfigText = fs.readFileSync(path.join(site.folderPath, 'wp-config.php'), 'utf8');
+    const prefix = parseWpConfig(localConfigText).tablePrefix;
+    if (database.mode === 'existing') {
+      for (const field of ['name', 'user', 'password']) {
+        if (!String(database[field] || '')) throw new Error('Enter the database name, user, and password from cPanel.');
+      }
+      if (!/^[A-Za-z0-9_]+$/.test(database.name) || !/^[A-Za-z0-9_.-]+$/.test(database.user)) throw new Error('That database name or user does not look like a cPanel one.');
+    }
+    const progress = (message, bytes) => onProgress({ phase: 'publish', message, bytes });
+
+    return this.lockSite(site.id, () => this.pool.run(account, async (session) => {
+      progress('Checking the folder on the server', null);
+      const targets = await this.publishTargetsWith(account, session, sitePath);
+      const refusals = {
+        nonempty: `${sitePath} already has files in it. Brain Press publishes only into a new or empty folder, so nothing on the server is overwritten.`,
+        notdir: `${sitePath} is a file on the server, not a folder.`,
+        noparent: `The folder that should contain ${folderName} does not exist on the server.`,
+        symlink: `Part of ${sitePath} is a symbolic link. Brain Press does not publish through links.`
+      };
+      if (!['missing', 'empty'].includes(targets.folderState)) throw new Error(refusals[targets.folderState] || `Brain Press could not check ${sitePath} on the server.`);
+      if (database.mode !== 'existing' && !targets.canCreateDatabase) {
+        throw new Error('Brain Press cannot create databases on this account over SSH. Create one in cPanel (MySQL Databases) and choose "Use an existing database".');
+      }
+
+      const transfer = this.transferDirectory();
+      const operation = stamp();
+      const remoteUploads = [];
+      let created = null;
+      try {
+        progress('Packing local files', null);
+        const archive = path.join(transfer, 'files.tar.gz');
+        await this.buildFilesArchive(site, this.publishPaths(site), archive);
+        progress('Preparing the database for the server', null);
+        const databaseFile = path.join(transfer, 'database.sql.gz');
+        await this.buildDatabaseFile(site, buildUrlRewrite({ from: localSiteUrl(site), to: live.normalized }), databaseFile, { prefix });
+        const htaccessFile = path.join(transfer, 'htaccess');
+        fs.writeFileSync(htaccessFile, wordpressHtaccess(live.segments.join('/')));
+
+        const upload = async (localPath, label) => {
+          const remote = `${REMOTE_ROOT}/tmp/${operation}-${path.basename(localPath)}`;
+          remoteUploads.push(remote);
+          progress(label, 0);
+          await this.uploadVerified(session, localPath, remote, progress, label);
+          return remote;
+        };
+        const filesRemote = await upload(archive, 'Uploading files');
+        const databaseRemote = await upload(databaseFile, 'Uploading the database');
+        const htaccessRemote = await upload(htaccessFile, 'Uploading .htaccess');
+
+        if (database.mode !== 'existing') {
+          progress('Creating the database in cPanel', null);
+          created = await this.createCpanelDatabase(session, site, targets.databaseRules);
+        }
+        const db = created || { database: database.name, user: database.user, password: database.password, connection: parseDbHost(this.publishDatabaseHost) };
+        const configFile = path.join(transfer, 'wp-config.php');
+        fs.writeFileSync(configFile, adaptWpConfigForServer(localConfigText, {
+          database: db.database,
+          user: db.user,
+          password: db.password,
+          host: this.publishDatabaseHost,
+          url: live.normalized,
+          salts: Array.from({ length: 8 }, () => crypto.randomBytes(48).toString('base64'))
+        }), { mode: 0o600 });
+        const configRemote = await upload(configFile, 'Uploading wp-config.php');
+        fs.rmSync(configFile, { force: true });
+
+        progress('Publishing on the server', null);
+        const published = Object.fromEntries(tabbedRows((await session.runScript(scripts.publishScript({
+          sitePath, filesArchive: filesRemote, configFile: configRemote, htaccessFile: htaccessRemote, databaseFile: databaseRemote, db, prefix
+        }))).stdout));
+        const after = parseStats((await session.runScript(scripts.databaseInfoScript(db, prefix))).stdout);
+        const phpRows = Object.fromEntries(tabbedRows((await session.runScript(scripts.phpVersionScript(sitePath))).stdout));
+        const serverPhp = scripts.phpMinorFromHandler(phpRows.HANDLER) || (phpRows.CLI || '').match(/^(\d+\.\d+)/)?.[1] || null;
+
+        const warnings = [];
+        if (published.SITEURL && comparableUrl(published.SITEURL) !== comparableUrl(live.normalized)) {
+          warnings.push(`After publishing, the server reports its URL as ${published.SITEURL}, not ${live.normalized}.`);
+        }
+        if (serverPhp && site.phpVersion && serverPhp !== site.phpVersion) {
+          warnings.push(`The server runs PHP ${serverPhp}; this copy runs PHP ${site.phpVersion}.`);
+        }
+        const at = new Date().toISOString();
+        this.discoveries.delete(account.id);
+        const updated = this.siteManager.updateConfig(site, (config) => {
+          config.remote = {
+            wordpressVersion: config.wordpressVersion,
+            phpVersion: serverPhp,
+            accountId: account.id,
+            host: account.host,
+            username: account.username,
+            path: sitePath,
+            url: live.normalized,
+            tablePrefix: prefix,
+            includeUploads: true,
+            publishedAt: at,
+            lastPushedAt: at,
+            baseline: baselineFrom(after),
+            history: [{ id: operation, type: 'publish', at, message: `Published to ${account.label}${created ? ` with new database ${created.database}` : ''}` }]
+          };
+        });
+        progress('Publish complete', null);
+        return { site: updated, database: db.database, warnings };
+      } catch (error) {
+        if (created) await this.dropCpanelDatabase(session, created);
+        throw error;
+      } finally {
+        fs.rmSync(transfer, { recursive: true, force: true });
+        if (remoteUploads.length) await session.runScript(scripts.removeFilesScript(remoteUploads)).catch(() => {});
+      }
+    }));
+  }
+
+  recordFailedPush(site, { operation, scopes, account }) {
+    try {
+      this.siteManager.updateConfig(site, (config) => {
+        config.remote.history = [{
+          id: operation,
+          type: 'failed',
+          at: new Date().toISOString(),
+          scopes,
+          remoteBackup: operation,
+          backupRoot: REMOTE_ROOT,
+          message: `Push of ${scopes.join(', ')} to ${account.label} failed part-way. Restore puts the server back as it was before.`
+        }, ...(config.remote.history || [])].slice(0, HISTORY_LIMIT);
+      });
+    } catch (error) {
+      this.logger?.warn('push-failure-not-recorded', { site: site.id, detail: error.message });
+    }
   }
 
   // Puts a server backup made before an earlier push back in place. The current
@@ -697,4 +1006,4 @@ class SyncManager {
   }
 }
 
-module.exports = { LEGACY_REMOTE_ROOT, PUSH_SCOPES, REMOTE_ROOT, SyncManager, describeDrift, parseStats, stamp };
+module.exports = { LEGACY_REMOTE_ROOT, PUSH_SCOPES, REMOTE_ROOT, SyncManager, databaseNameFor, describeDrift, parseDomainRoots, parseStats, stamp, suggestLiveUrl };

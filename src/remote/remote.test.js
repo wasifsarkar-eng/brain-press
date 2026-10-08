@@ -5,10 +5,10 @@ const test = require('node:test');
 const { assertPathInAccount, buildAccount, findAccountForLink } = require('./accounts');
 const { SessionPool } = require('./session-pool');
 const { normalizeRemotePath, remoteProjectKey, shellQuote } = require('./shell');
-const { MysqlCompatTransform } = require('./sql-compat');
-const { describeDrift } = require('./sync-manager');
+const { MysqlCompatTransform, serverTableNamer } = require('./sql-compat');
+const { databaseNameFor, describeDrift, parseDomainRoots, suggestLiveUrl } = require('./sync-manager');
 const { applyUrlRewrite, buildUrlRewrite } = require('./url-rewrite');
-const { adaptWpConfigForLocal, parseDbHost, parseWpConfig } = require('./wp-config');
+const { adaptWpConfigForLocal, adaptWpConfigForServer, parseDbHost, parseWpConfig, wordpressHtaccess } = require('./wp-config');
 
 const HOST_CONFIG = `<?php
 define( 'DB_NAME', 'acct_wp123' );
@@ -58,6 +58,51 @@ test('a pulled wp-config points at the local database and keeps custom settings'
   assert.equal(local.includes('acct_wp123'), false);
 });
 
+test('a published wp-config uses the cPanel database, live URL, and new salts', () => {
+  const local = `<?php
+define( 'DB_NAME', 'brainpress_x' );
+define( 'DB_USER', 'brainpress_x' );
+define( 'DB_PASSWORD', 'local' );
+define( 'DB_HOST', '127.0.0.1:3306' );
+define( 'AUTH_KEY', 'local-auth-key' );
+$table_prefix = 'wp_';
+define( 'WP_HOME', 'http://localhost:8012' );
+define( 'WP_DEBUG', true );
+require_once ABSPATH . 'wp-settings.php';
+`;
+  const salts = Array.from({ length: 8 }, (_value, index) => `salt-${index}`);
+  const server = adaptWpConfigForServer(local, { database: 'acct_x', user: 'acct_x', password: "p'w", url: 'https://example.com/x', salts });
+  const parsed = parseWpConfig(server);
+  assert.equal(parsed.database, 'acct_x');
+  assert.equal(parsed.password, "p'w");
+  assert.equal(parsed.dbHost, 'localhost');
+  assert.match(server, /'WP_HOME', 'https:\/\/example\.com\/x'/);
+  assert.match(server, /'WP_SITEURL', 'https:\/\/example\.com\/x'/);
+  assert.match(server, /'WP_DEBUG', false/);
+  assert.match(server, /'AUTH_KEY', 'salt-0'/);
+  assert.match(server, /'NONCE_SALT', 'salt-7'/);
+  assert.equal(server.includes('local-auth-key') || server.includes('localhost:8012'), false);
+  assert.throws(() => adaptWpConfigForServer(local, { database: 'a', user: 'a', password: 'a', url: 'https://x', salts: [] }), /salts/);
+  assert.match(wordpressHtaccess('project1'), /RewriteBase \/project1\/\n[\s\S]*RewriteRule \. \/project1\/index\.php \[L\]/);
+  assert.match(wordpressHtaccess(''), /RewriteBase \/\n/);
+});
+
+test('publish targets map folders to live URLs and safe database names', () => {
+  const domains = parseDomainRoots({
+    main_domain: { domain: 'Example.com', documentroot: '/home/acct/public_html' },
+    sub_domains: [{ domain: 'shop.example.com', documentroot: '/home/acct/public_html/shop' }],
+    addon_domains: [{ domain: 'other.org', documentroot: '/home/acct/other.org/' }, { domain: 'elsewhere.net', documentroot: '/var/www/x' }]
+  }, '/home/acct');
+  assert.deepEqual(domains.map((entry) => entry.domain).sort(), ['example.com', 'other.org', 'shop.example.com']);
+  assert.equal(suggestLiveUrl(domains, 'public_html/new-site'), 'https://example.com/new-site');
+  assert.equal(suggestLiveUrl(domains, 'public_html/shop/blog'), 'https://shop.example.com/blog', 'the closest document root wins');
+  assert.equal(suggestLiveUrl(domains, 'other.org'), 'https://other.org');
+  assert.equal(suggestLiveUrl(domains, 'mail'), null);
+  const name = databaseNameFor({ slug: 'My Very-Long Site Name For Testing' }, { prefix: 'acct_', maxDatabase: 64, maxUser: 16 });
+  assert.match(name, /^acct_[a-z0-9]+_[a-z0-9]{4}$/);
+  assert.ok(name.length <= 16, name);
+});
+
 test('URL rewrites cover plain, JSON-escaped, and protocol-relative forms', () => {
   const rewrite = buildUrlRewrite({ from: 'https://example.com/project1/', to: 'http://localhost:8012', matchWww: true });
   const source = [
@@ -103,6 +148,38 @@ test('MariaDB dumps become MySQL-compatible without touching row data', async ()
   assert.match(output, /COLLATE utf8mb4_unicode_520_ci\n/);
   assert.match(output, /COLLATE=utf8mb4_unicode_520_ci;/);
   assert.match(output, /mentions utf8mb4_uca1400_ai_ci in content/, 'row data is passed through byte-for-byte');
+  assert.ok(output.startsWith("SET NAMES utf8mb4;\nSET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';"), 'zero-date defaults import under MySQL 8 strict mode');
+});
+
+test('pushed tables keep the server spelling of a mixed-case prefix', async () => {
+  // Local MariaDB on Windows stores "uNdHR_" tables as "undhr_".
+  const tableName = serverTableNamer('uNdHR_', ['uNdHR_posts', 'uNdHR_options', 'undhr_commentmeta', 'other_posts']);
+  assert.equal(tableName('undhr_posts'), 'uNdHR_posts');
+  assert.equal(tableName('undhr_commentmeta'), 'uNdHR_commentmeta', 'a stray lower-case copy on the server is not targeted');
+  assert.equal(tableName('undhr_new_plugin_table'), 'uNdHR_new_plugin_table');
+  assert.equal(tableName('unrelated'), 'unrelated');
+
+  const binary = Buffer.from([0xff, 0xfe, 0x80]);
+  const dump = Buffer.concat([Buffer.from([
+    'DROP TABLE IF EXISTS `undhr_posts`;',
+    'CREATE TABLE `undhr_posts` (',
+    "  `post_date` datetime NOT NULL DEFAULT '0000-00-00 00:00:00',",
+    '  `t` text COLLATE utf8mb4_uca1400_ai_ci',
+    ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci;',
+    'INSERT INTO `undhr_posts` (`t`) VALUES ',
+    "('undhr_posts and utf8mb4_uca1400_ai_ci stay as written'),",
+    "('"
+  ].join('\n')), binary, Buffer.from("');\n")]);
+  const chunks = [];
+  for await (const chunk of Readable.from([dump.subarray(0, 50), dump.subarray(50)]).pipe(new MysqlCompatTransform({ tableName }))) chunks.push(chunk);
+  const output = Buffer.concat(chunks);
+  const textOutput = output.toString('latin1');
+  assert.match(textOutput, /DROP TABLE IF EXISTS `uNdHR_posts`;/);
+  assert.match(textOutput, /CREATE TABLE `uNdHR_posts` \(/);
+  assert.match(textOutput, /INSERT INTO `uNdHR_posts` \(`t`\) VALUES/);
+  assert.match(textOutput, /COLLATE utf8mb4_unicode_520_ci\n/);
+  assert.match(textOutput, /\('undhr_posts and utf8mb4_uca1400_ai_ci stay as written'\)/, 'row lines are not rewritten');
+  assert.ok(output.includes(binary), 'non-UTF-8 bytes in rows survive');
 });
 
 test('remote paths stay inside the account home and its scanned folders', () => {

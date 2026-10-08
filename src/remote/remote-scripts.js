@@ -56,6 +56,9 @@ function databaseFunctions(db) {
     `pd_sql() { "$PD_CLIENT" "$PD_DEFAULTS" ${connectionArgs} --default-character-set=utf8mb4 "$@"; }`,
     `pd_dump() { $PD_NICE "$PD_DUMP" "$PD_DEFAULTS" ${connectionArgs} --default-character-set=utf8mb4 $PD_GTID "$@"; }`,
     'pd_q() { pd_sql --batch --skip-column-names -e "$1" "$PD_DB"; }',
+    // The client's "ERROR 1067 (42000) at line 12: ..." line, without the
+    // statement it echoes or its warnings.
+    `pd_reason() { pd_r=$(printf '%s\\n' "$1" | grep -E '^ERROR' | head -n 1); [ -n "$pd_r" ] || pd_r=$(printf '%s\\n' "$1" | grep -v '^WARNING' | tail -n 2 | tr '\\n' ' '); printf '%s' "$pd_r" | cut -c1-400; }`,
     `if ! pd_err=$(pd_q 'SELECT 1' 2>&1 >/dev/null); then printf 'BRAINPRESS_ERROR: The site database rejected the login in wp-config.php (%s)\\n' "$(printf '%s' "$pd_err" | tr '\\n' ' ')" >&2; exit 66; fi`
   ].join('\n');
 }
@@ -170,7 +173,9 @@ function databaseInfoScript(db, prefix) {
     prelude(),
     databaseFunctions(db),
     "printf 'VERSION\\t%s\\n' \"$(pd_q 'SELECT VERSION()')\"",
-    `pd_q ${q(statsSql(prefix))} || ${fail('Could not read the WordPress tables. Check the table prefix in wp-config.php.', 66)}`
+    `pd_q ${q(statsSql(prefix))} || ${fail('Could not read the WordPress tables. Check the table prefix in wp-config.php.', 66)}`,
+    // Exact table names, so a push can match the server's spelling of the prefix.
+    `pd_q ${q(`SHOW TABLES LIKE '${likePrefix(prefix)}'`)} | awk '{ print "TABLE_NAME\\t" $0 }'`
   ].join('\n');
 }
 
@@ -244,7 +249,8 @@ function applyScript({ sitePath, backupDir, paths, filesArchive, databaseFile, d
   }
   if (databaseFile) {
     lines.push(
-      `gzip -dc ${q(databaseFile)} | pd_sql "$PD_DB" || ${fail('Importing the database failed part-way. Restore the backup from Brain Press.', 77)}`,
+      // The client's own error (such as "ERROR 1067 ... at line 12") goes into the message.
+      `if ! pd_err=$(gzip -dc ${q(databaseFile)} | pd_sql "$PD_DB" 2>&1 >/dev/null); then printf 'BRAINPRESS_ERROR: Importing the database failed part-way (%s). Restore the backup from Brain Press.\\n' "$(pd_reason "$pd_err")" >&2; exit 77; fi`,
       `printf 'SITEURL\\t%s\\n' "$(pd_q ${q(`SELECT option_value FROM \`${prefix}options\` WHERE option_name = 'siteurl'`)})"`,
       "printf 'DATABASE\\tapplied\\n'"
     );
@@ -258,6 +264,91 @@ function applyScript({ sitePath, backupDir, paths, filesArchive, databaseFile, d
     );
   }
   return lines.join('\n');
+}
+
+// Sets PD_STATE for a publish target: missing, empty, nonempty, notdir,
+// noparent, or symlink. Every existing part of the path must be a real folder,
+// so a symbolic link can never lead a publish outside the account.
+function folderStateLines(sitePath) {
+  return [
+    `pd_rest=${q(sitePath)}`,
+    'pd_cur=',
+    'PD_STATE=',
+    'while [ -n "$pd_rest" ] && [ -z "$PD_STATE" ]; do',
+    '  case "$pd_rest" in */*) pd_seg=${pd_rest%%/*}; pd_rest=${pd_rest#*/} ;; *) pd_seg=$pd_rest; pd_rest= ;; esac',
+    '  pd_cur=${pd_cur:+$pd_cur/}$pd_seg',
+    '  if [ -L "$pd_cur" ]; then PD_STATE=symlink',
+    '  elif [ -e "$pd_cur" ] && [ ! -d "$pd_cur" ]; then PD_STATE=notdir',
+    '  elif [ ! -e "$pd_cur" ] && [ -n "$pd_rest" ]; then PD_STATE=noparent',
+    '  fi',
+    'done',
+    'if [ -z "$PD_STATE" ]; then',
+    '  if [ ! -e "$pd_cur" ]; then PD_STATE=missing',
+    '  elif [ -z "$(ls -A "$pd_cur" 2>/dev/null)" ]; then PD_STATE=empty',
+    '  else PD_STATE=nonempty; fi',
+    'fi'
+  ].join('\n');
+}
+
+// Read-only facts for publishing a local site: the home folder, the target
+// folder's state, and (when cPanel's uapi is available) domains and the
+// database name prefix.
+function publishTargetsScript(sitePath) {
+  return [
+    'set -u',
+    `cd "$HOME" || ${fail('The home directory is not accessible.', 90)}`,
+    "printf 'HOME\\t%s\\n' \"$HOME\"",
+    sitePath ? folderStateLines(sitePath) : 'PD_STATE=',
+    "printf 'STATE\\t%s\\n' \"$PD_STATE\"",
+    'if command -v uapi >/dev/null 2>&1; then',
+    "  printf 'DOMAINS\\t%s\\n' \"$(uapi --output=json DomainInfo domains_data 2>/dev/null | tr -d '\\n')\"",
+    "  printf 'MYSQL\\t%s\\n' \"$(uapi --output=json Mysql get_restrictions 2>/dev/null | tr -d '\\n')\"",
+    'fi'
+  ].join('\n');
+}
+
+// cPanel's command-line API, run as the account itself. Values are
+// URI-encoded, as uapi expects on the command line.
+function uapiScript(module, fn, args = {}) {
+  const pairs = Object.entries(args).map(([key, value]) => q(`${key}=${encodeURIComponent(value)}`)).join(' ');
+  return [
+    'set -u',
+    `cd "$HOME" || ${fail('The home directory is not accessible.', 90)}`,
+    `command -v uapi >/dev/null 2>&1 || ${fail("cPanel's uapi command is not available over SSH on this server. Create the database in cPanel and choose \"Use an existing database\".", 80)}`,
+    `uapi --output=json ${module} ${fn} ${pairs}`
+  ].join('\n');
+}
+
+// Puts a local site into a folder that is missing or empty, with its own
+// database tables. Nothing that was there before is overwritten: the folder
+// and the table prefix are checked again here, and if a step fails, only what
+// this script created is removed.
+function publishScript({ sitePath, filesArchive, configFile, htaccessFile, databaseFile, db, prefix }) {
+  const like = likePrefix(prefix);
+  return [
+    prelude(),
+    databaseFunctions(db),
+    `PD_SITE=${q(sitePath)}`,
+    folderStateLines(sitePath),
+    `case "$PD_STATE" in missing|empty) ;; *) ${fail(`${sitePath} is no longer a new or empty folder, so nothing was published.`, 81)} ;; esac`,
+    `gzip -t ${q(filesArchive)} || ${fail('The uploaded files archive is damaged.', 74)}`,
+    `gzip -t ${q(databaseFile)} || ${fail('The uploaded database file is damaged.', 74)}`,
+    // Case-insensitive, so "wpAB_" tables also block a "wpab_" publish.
+    `pd_taken=$(pd_q ${q(`SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) LIKE LOWER('${like}')`)}) || ${fail('Could not list the tables in the database.', 65)}`,
+    `[ "$pd_taken" = 0 ] || ${fail(`The database already has tables starting with ${prefix}, so nothing was published.`, 82)}`,
+    'PD_CREATED=0',
+    'pd_undo() {',
+    '  if [ "$PD_CREATED" = 1 ]; then rm -rf -- "$PD_SITE"; else find "$PD_SITE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +; fi',
+    `  pd_q ${q(`SHOW TABLES LIKE '${like}'`)} 2>/dev/null | while IFS= read -r pd_t; do printf 'DROP TABLE \`%s\`;\\n' "$pd_t" | pd_sql "$PD_DB" 2>/dev/null; done`,
+    '}',
+    `if [ "$PD_STATE" = missing ]; then (umask 022 && mkdir -- "$PD_SITE") || ${fail(`Could not create ${sitePath}.`, 83)}; PD_CREATED=1; fi`,
+    `(umask 022 && cd "$PD_SITE" && tar -xzf "$HOME/"${q(filesArchive)}) || { pd_undo; ${fail('Extracting the files failed, so the publish was undone.', 84)}; }`,
+    `cp -- ${q(configFile)} "$PD_SITE/wp-config.php" && chmod 644 "$PD_SITE/wp-config.php" || { pd_undo; ${fail('Could not write wp-config.php, so the publish was undone.', 84)}; }`,
+    `cp -- ${q(htaccessFile)} "$PD_SITE/.htaccess" && chmod 644 "$PD_SITE/.htaccess" || { pd_undo; ${fail('Could not write .htaccess, so the publish was undone.', 84)}; }`,
+    `if ! pd_err=$(gzip -dc ${q(databaseFile)} | pd_sql "$PD_DB" 2>&1 >/dev/null); then pd_undo; printf 'BRAINPRESS_ERROR: Importing the database failed (%s), so the publish was undone.\\n' "$(pd_reason "$pd_err")" >&2; exit 85; fi`,
+    `printf 'SITEURL\\t%s\\n' "$(pd_q ${q(`SELECT option_value FROM \`${prefix}options\` WHERE option_name = 'siteurl'`)})"`,
+    "printf 'PUBLISHED\\t%s\\n' \"$PD_SITE\""
+  ].join('\n');
 }
 
 function readManifestScript(backupDir) {
@@ -284,6 +375,9 @@ module.exports = {
   discoverScript,
   phpMinorFromHandler,
   phpVersionScript,
+  publishScript,
+  publishTargetsScript,
+  uapiScript,
   dumpScript,
   readConfigScript,
   readManifestScript,

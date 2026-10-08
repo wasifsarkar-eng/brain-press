@@ -47,6 +47,8 @@ contextBridge.exposeInMainWorld('brainpress', {
   refreshSite: (id, options) => ipcRenderer.invoke('site:refresh', id, options),
   pushPreview: (id) => ipcRenderer.invoke('site:push-preview', id),
   pushSite: (id, options) => ipcRenderer.invoke('site:push', id, options),
+  publishTargets: (accountId, remotePath) => ipcRenderer.invoke('remote:publish-targets', accountId, remotePath),
+  publishSite: (id, options) => ipcRenderer.invoke('site:publish', id, options),
   restoreBackup: (id, backupId, confirmation) => ipcRenderer.invoke('site:restore', id, backupId, confirmation),
   onProgress: (listener) => subscribe('brainpress:progress', listener),
 
