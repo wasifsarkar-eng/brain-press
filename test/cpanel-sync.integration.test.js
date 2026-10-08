@@ -13,7 +13,8 @@ const { buildAccount } = require('../src/remote/accounts');
 const { SyncManager } = require('../src/remote/sync-manager');
 const { createLoginToken } = require('../src/runtime/site-tools');
 const { allocatePort } = require('../src/runtime/ports');
-const { findBash, startFakeCpanel } = require('../test-support/fake-cpanel');
+const { findBash, startFakeCpanel, writeFakeUapi } = require('../test-support/fake-cpanel');
+const { parseWpConfig } = require('../src/remote/wp-config');
 
 const projectRoot = path.resolve(__dirname, '..');
 const runtimeRoot = path.join(projectRoot, 'build', 'runtime');
@@ -182,18 +183,22 @@ test('pull a cPanel WordPress site, change it locally, push it back, and restore
   assert.match(remoteLinkedBefore, /https:\\\/\\\/example\.test\\\/project1\\\/x/, 'test fixture keeps JSON-escaped URLs');
   const remoteConfigHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(sites.project1, 'wp-config.php'))).digest('hex');
 
+  // MySQL 8's default sql_mode, which rejects WordPress's '0000-00-00' column
+  // defaults unless the imported dump sets its own mode.
+  await remoteDb.executeSql("SET GLOBAL sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';");
+
   fakeServer = await startFakeCpanel({
     homePath: home,
     username: 'account',
     password: SSH_PASSWORD,
-    toolPaths: [path.join(runtimeRoot, 'mariadb', 'bin')]
+    toolPaths: [path.join(runtimeRoot, 'mariadb', 'bin'), writeFakeUapi(path.join(tempRoot, 'fake-bin'), { port: remoteDb.port, rootPassword: 'remote-root' })]
   });
 
   // --- Brain Press side.
   const accounts = [buildAccount({ label: 'Main hosting', host: '127.0.0.1', port: fakeServer.port, username: 'account', authType: 'password' })];
   runtime.credentialStore.set(accounts[0].credentialId, SSH_PASSWORD);
   const siteManager = new SiteManager({ runtime });
-  sync = new SyncManager({ runtime, siteManager, getAccounts: () => accounts });
+  sync = new SyncManager({ runtime, siteManager, getAccounts: () => accounts, publishDatabaseHost: `127.0.0.1:${remoteDb.port}` });
 
   const firstContact = await sync.testAccount(accounts[0].id);
   assert.equal(firstContact.needsTrust, true);
@@ -329,6 +334,51 @@ test('pull a cPanel WordPress site, change it locally, push it back, and restore
   assert.equal(localAfterRefresh.blogname, 'Remote One');
   assert.equal(localAfterRefresh.siteurl, localUrl);
   assert.equal(refreshed.remote.history[0].type, 'refresh');
+
+  // --- Publish a site made on this computer to a new folder.
+  const installLocal = async (site, title) => remoteCli.run(site.folderPath, ['core', 'install', `--url=http://localhost:${site.port}`, `--title=${title}`,
+    '--admin_user=admin', '--admin_password=admin-pass-123', '--admin_email=admin@example.test', '--skip-email']);
+  const fresh = await siteManager.create({ workspacePath, name: 'Fresh Site' });
+  await installLocal(fresh, 'Made Here');
+  fs.mkdirSync(path.join(home, 'public_html', 'taken'));
+  fs.writeFileSync(path.join(home, 'public_html', 'taken', 'index.html'), 'someone else');
+  await assert.rejects(sync.publish(fresh, { accountId: accounts[0].id, path: 'public_html/taken', url: 'https://example.test/taken', confirmation: 'taken' }), /already has files/);
+  assert.equal(fs.readFileSync(path.join(home, 'public_html', 'taken', 'index.html'), 'utf8'), 'someone else');
+  await assert.rejects(sync.publish(fresh, { accountId: accounts[0].id, path: 'public_html/project1', url: 'https://example.test/project1', confirmation: 'project1' }), /already has files/, 'an existing site is never published over');
+  await assert.rejects(sync.publish(fresh, { accountId: accounts[0].id, path: 'mail/fresh', url: 'https://example.test/fresh', confirmation: 'fresh' }), /outside the folders/);
+
+  const targets = await sync.publishTargets(accounts[0].id, 'public_html/fresh-site');
+  assert.equal(targets.folderState, 'missing');
+  assert.equal(targets.suggestedUrl, 'https://example.test/fresh-site');
+  assert.equal(targets.canCreateDatabase, true);
+  const published = await sync.publish(fresh, { accountId: accounts[0].id, path: 'public_html/fresh-site', url: targets.suggestedUrl, confirmation: 'fresh-site' });
+  assert.match(published.database, /^account_freshsite_[a-z0-9]{4}$/);
+  assert.equal(published.site.remote.path, 'public_html/fresh-site');
+  assert.equal(published.site.remote.history[0].type, 'publish');
+  const freshRemote = path.join(home, 'public_html', 'fresh-site');
+  const freshConfig = parseWpConfig(fs.readFileSync(path.join(freshRemote, 'wp-config.php'), 'utf8'));
+  assert.equal(freshConfig.database, published.database);
+  assert.match(fs.readFileSync(path.join(freshRemote, '.htaccess'), 'utf8'), /RewriteBase \/fresh-site\//);
+  for (const file of ['brainpress.json', '.brainpress-router.php']) assert.equal(fs.existsSync(path.join(freshRemote, file)), false, `${file} stays on this computer`);
+  const freshLive = await readSite(freshRemote);
+  assert.equal(freshLive.siteurl, 'https://example.test/fresh-site');
+  assert.equal(freshLive.blogname, 'Made Here');
+  assert.equal((await readSite(sites.project1)).blogname, 'Remote One', 'other sites are untouched');
+  await assert.rejects(sync.publish(published.site, { accountId: accounts[0].id, path: 'public_html/again', url: 'https://example.test/again', confirmation: 'again' }), /already linked/);
+
+  // A database that already has the prefix's tables is refused before anything is written.
+  const other = await siteManager.create({ workspacePath, name: 'Other Site' });
+  await installLocal(other, 'Other');
+  await assert.rejects(sync.publish(other, {
+    accountId: accounts[0].id, path: 'public_html/other', url: 'https://example.test/other', confirmation: 'other',
+    database: { mode: 'existing', name: freshConfig.database, user: freshConfig.user, password: freshConfig.password }
+  }), /already has tables starting with wp_/);
+  assert.equal(fs.existsSync(path.join(home, 'public_html', 'other')), false, 'nothing was created for the refused publish');
+
+  // After publishing, the site pushes like a pulled one.
+  await evalPhp(published.site.folderPath, "update_option('blogname', 'Made Here v2');");
+  await sync.push(published.site, { scopes: { database: true, themes: true }, confirmation: 'fresh-site' });
+  assert.equal((await readSite(freshRemote)).blogname, 'Made Here v2');
 
   // --- Delete the local site.
   await siteManager.delete(refreshed, { removeFolder: (folder) => fs.promises.rm(folder, { recursive: true, force: true }) });

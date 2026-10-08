@@ -40,6 +40,8 @@ test('site commands follow the selected site', () => {
   const local = menu({ site: { id: 's2', running: true, linked: false } });
   assert.equal(local.byId(local.items(MENU_IDS.sites), 'site:stop').enabled, true);
   assert.equal(local.byId(local.items(MENU_IDS.sites), 'site:push').enabled, false);
+  const publishable = menu({ site: { id: 's3', running: false, linked: false, publishable: true } });
+  assert.equal(publishable.byId(publishable.items(MENU_IDS.sites), 'site:push').enabled, true, 'a local-only site can be published');
   local.byId(local.items(MENU_IDS.sites), 'site:stop').click();
   assert.deepEqual(local.sent, ['site:stop']);
 });
