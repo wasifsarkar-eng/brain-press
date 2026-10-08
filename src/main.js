@@ -640,15 +640,12 @@ if (!migrationBlocked) app.whenReady().then(() => {
     controlClient = new ControlClient({
       config: controlConfig,
       statePath: path.join(app.getPath('userData'), 'BrainPress', 'data', 'config', 'control.json'),
-      credentialStore: runtimeManager.credentialStore,
+      // A getter, because the credential store is created during runtime
+      // initialization, which runs after this client is constructed.
+      credentialStore: () => runtimeManager.credentialStore,
       device: { info: () => deviceInfo(app) },
       logger: { warn: (...args) => runtimeManager.logger?.warn?.(...args) }
     });
-    if (controlClient.enabled) {
-      controlClient.enroll()
-        .catch((error) => runtimeManager.logger?.warn?.('control-enroll-failed', { message: error.message }));
-      controlClient.startHeartbeat();
-    }
   } catch (error) {
     dialog.showErrorBox('Brain Press company control is misconfigured',
       `${error.message}\n\nBrain Press will not start until the company control settings are fixed.`);
@@ -663,7 +660,16 @@ if (!migrationBlocked) app.whenReady().then(() => {
   });
   updateMenu();
   runtimeManager.initialize()
-    .then(() => retireLegacyConnections())
+    .then(() => {
+      retireLegacyConnections();
+      // Enroll and start heartbeats only now the credential store exists, so
+      // the device secret can be created and requests can be signed.
+      if (controlClient?.enabled) {
+        controlClient.enroll()
+          .catch((error) => runtimeManager.logger?.warn?.('control-enroll-failed', { message: error.message }));
+        controlClient.startHeartbeat();
+      }
+    })
     .catch((error) => runtimeManager.logger?.error?.('runtime-initialize-failed', { message: error.message }));
   registerHandlers();
   createWindow();

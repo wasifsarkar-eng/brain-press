@@ -113,7 +113,12 @@ class ControlClient {
   }
 
   deviceSecret() {
-    return this.credentialStore.getOrCreate(DEVICE_SECRET_KEY, () => crypto.randomBytes(32).toString('hex'));
+    // credentialStore may be passed as the store itself or as a getter, since
+    // on the desktop it is created during runtime initialization, after this
+    // client is constructed.
+    const store = typeof this.credentialStore === 'function' ? this.credentialStore() : this.credentialStore;
+    if (!store) throw new Error('The credential store is not ready yet.');
+    return store.getOrCreate(DEVICE_SECRET_KEY, () => crypto.randomBytes(32).toString('hex'));
   }
 
   async request(endpoint, payload) {

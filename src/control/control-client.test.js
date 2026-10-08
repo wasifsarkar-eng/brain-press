@@ -50,6 +50,23 @@ function makeClient(overrides = {}) {
   return { client, calls, dir };
 }
 
+test('the credential store may be supplied as a lazy getter', async () => {
+  const dir = tempDir();
+  let store = null; // not ready at construction, like the desktop runtime
+  const { fetchImpl, calls } = fakeFetch(() => ({ data: { deviceId: 'dev-1', approval: 'approved' } }));
+  const client = new ControlClient({
+    config: { url: 'https://dash.example.com', enrollmentKey: 'k' },
+    statePath: path.join(dir, 'control.json'),
+    credentialStore: () => store,
+    device: { info: () => ({ hostname: 'PC' }) },
+    fetchImpl
+  });
+  store = memoryCredentialStore(); // becomes ready later, before enroll
+  await client.enroll();
+  assert.equal(client.snapshot().approval, 'approved');
+  assert.ok(calls[0].headers['x-brainpress-signature'] === '' || typeof calls[0].headers['x-brainpress-signature'] === 'string');
+});
+
 test('a build with no control URL leaves the app unmanaged', async () => {
   const client = new ControlClient({
     config: { url: '', enrollmentKey: '' },
