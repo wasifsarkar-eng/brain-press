@@ -67,6 +67,30 @@ test('the credential store may be supplied as a lazy getter', async () => {
   assert.ok(calls[0].headers['x-brainpress-signature'] === '' || typeof calls[0].headers['x-brainpress-signature'] === 'string');
 });
 
+test('a server command (wipe) is dispatched once, not on every heartbeat', async () => {
+  const fired = [];
+  const { fetchImpl, calls } = fakeFetch(() => ({ data: { deviceId: 'dev-1', approval: 'approved', command: 'wipe' } }));
+  const { client } = makeClient({ fetch: { fetchImpl, calls } });
+  client.onCommand = (command) => { fired.push(command); };
+  await client.enroll();
+  await client.heartbeat();
+  await client.heartbeat();
+  // Server keeps returning 'wipe' until confirmed, but the app acts once.
+  assert.deepEqual(fired, ['wipe']);
+});
+
+test('confirmCommand tells the dashboard the command is done', async () => {
+  const seen = [];
+  const { fetchImpl, calls } = fakeFetch(({ url, body }) => {
+    if (url.endsWith('/command-done')) seen.push(body.command);
+    return { data: { deviceId: 'dev-1', approval: 'approved' } };
+  });
+  const { client } = makeClient({ fetch: { fetchImpl, calls } });
+  await client.enroll();
+  await client.confirmCommand('wipe');
+  assert.deepEqual(seen, ['wipe']);
+});
+
 test('a build with no control URL leaves the app unmanaged', async () => {
   const client = new ControlClient({
     config: { url: '', enrollmentKey: '' },

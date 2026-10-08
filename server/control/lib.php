@@ -54,6 +54,10 @@ function bp_migrate(): void
     // Add the inventory columns to tables created before this version.
     bp_add_column('devices', 'accounts', 'MEDIUMTEXT NULL');
     bp_add_column('devices', 'sites', 'MEDIUMTEXT NULL');
+    // A pending remote command for the device (empty = none), and its timing.
+    bp_add_column('devices', 'pending_command', 'VARCHAR(20) NOT NULL DEFAULT ""');
+    bp_add_column('devices', 'command_requested_at', 'DATETIME NULL');
+    bp_add_column('devices', 'command_done_at', 'DATETIME NULL');
     bp_db()->exec(
         'CREATE TABLE IF NOT EXISTS events (
             id BIGINT AUTO_INCREMENT PRIMARY KEY,

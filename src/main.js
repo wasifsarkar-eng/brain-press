@@ -45,6 +45,7 @@ let siteTools;
 let controlClient;
 let mainWindow;
 let isQuitting = false;
+let isWiping = false;
 
 // Wraps a cPanel action so the company dashboard must approve this computer
 // first, and so the action (and its result) is reported to the dashboard.
@@ -57,6 +58,39 @@ async function guarded(action, detail, run) {
   } catch (error) {
     controlClient?.logEvent({ type: 'action', action, detail, outcome: 'error', message: error.message });
     throw error;
+  }
+}
+
+// Remote "clean wipe": deletes only Brain Press's own data on this computer —
+// the local site folders, the app-data tree (local databases, encrypted
+// credentials, backups, logs, config), and the saved accounts file. It never
+// touches the employee's other files. Runtimes are stopped first so database
+// files are not locked, and the server is told before the identity is deleted.
+async function performWipe() {
+  if (isWiping) return;
+  isWiping = true;
+  const removed = [];
+  try {
+    await controlClient?.confirmCommand('wipe').catch(() => {});
+    try { await runtimeManager?.stopAll(); } catch {}
+    const targets = [
+      ...state.sites.map((site) => site.folderPath).filter(Boolean),
+      runtimeManager?.paths?.root,
+      stateFile()
+    ].filter(Boolean);
+    for (const target of targets) {
+      try {
+        fs.rmSync(target, { recursive: true, force: true });
+        removed.push(target);
+      } catch (error) {
+        runtimeManager?.logger?.warn?.('control-wipe-target-failed', { target, message: error.message });
+      }
+    }
+  } finally {
+    runtimeManager?.logger?.warn?.('control-wipe-done', { count: removed.length });
+    // Relaunch clean: a fresh enrollment will show the wiped machine come back.
+    app.relaunch();
+    app.exit(0);
   }
 }
 
@@ -651,6 +685,9 @@ if (!migrationBlocked) app.whenReady().then(() => {
       },
       logger: { warn: (...args) => runtimeManager.logger?.warn?.(...args) }
     });
+    controlClient.onCommand = (command) => {
+      if (command === 'wipe') return performWipe();
+    };
   } catch (error) {
     dialog.showErrorBox('Brain Press company control is misconfigured',
       `${error.message}\n\nBrain Press will not start until the company control settings are fixed.`);

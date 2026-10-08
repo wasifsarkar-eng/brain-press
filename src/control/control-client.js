@@ -75,6 +75,33 @@ class ControlClient {
     this.lastError = null;
     this.heartbeatTimer = null;
     this.flushing = null;
+    // A remote command the dashboard can set for this device, e.g. 'wipe'.
+    this.onCommand = null;
+    this.dispatchedCommands = new Set();
+  }
+
+  // Applies everything the server returned on an enroll/heartbeat: the approval
+  // decision and any pending remote command for this device.
+  handleResponse(data) {
+    this.applyApproval(data.approval);
+    if (data.command) this.maybeDispatch(String(data.command));
+  }
+
+  // Runs a server command once per app run. The dashboard keeps returning it
+  // until the app confirms, so the guard stops it firing repeatedly.
+  maybeDispatch(command) {
+    if (this.dispatchedCommands.has(command) || typeof this.onCommand !== 'function') return;
+    this.dispatchedCommands.add(command);
+    Promise.resolve(this.onCommand(command)).catch((error) => {
+      this.logger.warn?.('control-command-failed', { command, message: error.message });
+    });
+  }
+
+  // Tells the dashboard a command has been carried out, so it clears it and
+  // records it. Called before a wipe deletes the local identity.
+  async confirmCommand(command) {
+    if (!this.enabled || !this.loadIdentity()) return;
+    await this.request('command-done', { command });
   }
 
   get enabled() {
@@ -169,7 +196,7 @@ class ControlClient {
       });
       if (!data.deviceId) throw new Error('The company dashboard did not return a device id.');
       this.saveIdentity({ deviceId: String(data.deviceId), enrolledAt: new Date(this.now()).toISOString() });
-      this.applyApproval(data.approval);
+      this.handleResponse(data);
     } else {
       await this.heartbeat(info);
     }
@@ -188,7 +215,7 @@ class ControlClient {
     if (!this.enabled || !this.loadIdentity()) return;
     try {
       const data = await this.request('heartbeat', { device: info, at: new Date(this.now()).toISOString() });
-      this.applyApproval(data.approval);
+      this.handleResponse(data);
     } catch (error) {
       this.lastError = error.message;
       this.logger.warn?.('control-heartbeat-failed', { message: error.message });

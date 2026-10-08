@@ -32,6 +32,7 @@ function bp_device_public(array $device): array
     return [
         'deviceId' => $device['id'],
         'approval' => $device['status'],
+        'command' => $device['pending_command'] ?? '',
     ];
 }
 
@@ -127,6 +128,19 @@ if ($action === 'events') {
         ]);
     }
     bp_db()->prepare('UPDATE devices SET last_seen_at = ?, last_ip = ? WHERE id = ?')->execute([$now, $ip, $device['id']]);
+    bp_send(bp_device_public($device));
+}
+
+if ($action === 'command-done') {
+    $command = substr((string) ($input['command'] ?? ''), 0, 20);
+    // Clear the command only if it still matches what the device was told to do.
+    bp_db()->prepare(
+        'UPDATE devices SET pending_command = "", command_done_at = ? WHERE id = ? AND pending_command = ?'
+    )->execute([$now, $device['id'], $command]);
+    bp_db()->prepare(
+        'INSERT IGNORE INTO events (event_uid, device_id, at, received_at, ip, type, action, outcome, detail)
+         VALUES (?, ?, ?, ?, ?, "command", ?, "ok", NULL)'
+    )->execute([bin2hex(random_bytes(12)), $device['id'], $now, $now, $ip, $command]);
     bp_send(bp_device_public($device));
 }
 

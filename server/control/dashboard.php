@@ -73,6 +73,19 @@ if ($authed && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST[
     exit;
 }
 
+// --- Request (or cancel) a remote wipe of a device's Brain Press data
+if ($authed && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['device_id'], $_POST['wipe'])) {
+    if (!hash_equals($_SESSION['bp_csrf'], (string) ($_POST['csrf'] ?? ''))) {
+        http_response_code(403);
+        exit('Bad CSRF token.');
+    }
+    $command = $_POST['wipe'] === 'cancel' ? '' : 'wipe';
+    bp_db()->prepare('UPDATE devices SET pending_command = ?, command_requested_at = ?, command_done_at = NULL WHERE id = ?')
+        ->execute([$command, gmdate('Y-m-d H:i:s'), (string) $_POST['device_id']]);
+    header('Location: ' . strtok($_SERVER['REQUEST_URI'], '?'));
+    exit;
+}
+
 if ($authed) {
     $devices = bp_db()->query('SELECT * FROM devices ORDER BY last_seen_at DESC, enrolled_at DESC')->fetchAll();
     $events = bp_db()->query('SELECT e.*, d.hostname, d.os_user FROM events e LEFT JOIN devices d ON d.id = e.device_id ORDER BY e.id DESC LIMIT 300')->fetchAll();
@@ -105,6 +118,7 @@ if ($authed) {
   .error { background:color-mix(in srgb, var(--bad) 18%, transparent); color:var(--bad); }
   button { font:inherit; padding:5px 10px; border-radius:7px; border:1px solid var(--border); background:var(--bg); color:var(--fg); cursor:pointer; }
   button.primary { background:var(--accent); color:#fff; border-color:transparent; }
+  button.danger { background:var(--bad); color:#fff; border-color:transparent; }
   form.inline { display:inline; }
   .muted { color:var(--muted); }
   .login { max-width:320px; margin:12vh auto; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:24px; }
@@ -152,6 +166,23 @@ if ($authed) {
               <button class="<?= $cls ?>" type="submit"><?= $label ?></button>
             </form>
           <?php endforeach; ?>
+          <?php if (($d['pending_command'] ?? '') === 'wipe'): ?>
+            <span class="tag blocked" title="Requested <?= bp_h($d['command_requested_at'] ?? '') ?> UTC">wipe pending…</span>
+            <form class="inline" method="post">
+              <input type="hidden" name="csrf" value="<?= bp_h($csrf) ?>">
+              <input type="hidden" name="device_id" value="<?= bp_h($d['id']) ?>">
+              <input type="hidden" name="wipe" value="cancel">
+              <button type="submit">Cancel wipe</button>
+            </form>
+          <?php else: ?>
+            <form class="inline" method="post" onsubmit="return confirm('Wipe ALL Brain Press data (accounts, saved passwords, local databases, backups and site folders) on <?= bp_h(addslashes($d['hostname'])) ?>? This cannot be undone. The employee\'s other files are not touched.');">
+              <input type="hidden" name="csrf" value="<?= bp_h($csrf) ?>">
+              <input type="hidden" name="device_id" value="<?= bp_h($d['id']) ?>">
+              <input type="hidden" name="wipe" value="wipe">
+              <button class="danger" type="submit">Wipe data</button>
+            </form>
+            <?php if (!empty($d['command_done_at'])): ?><span class="muted" title="<?= bp_h($d['command_done_at']) ?> UTC">wiped ✓</span><?php endif; ?>
+          <?php endif; ?>
         </td>
       </tr>
       <?php $accounts = bp_list($d['accounts'] ?? null); $sites = bp_list($d['sites'] ?? null); ?>
