@@ -198,7 +198,31 @@ function bp_ping(): void
         'tables'     => $tables,
         'phpVersion' => PHP_VERSION,
         'zip'        => class_exists('ZipArchive'),
+        'tar'        => class_exists('PharData'),
+        'stats'      => bp_stats($db, $wp['prefix'], $tables),
     ]);
+}
+
+// Counts that let the app warn before a push overwrites a live site that
+// changed since the last sync. Missing tables are simply left null.
+function bp_stats(mysqli $db, string $prefix, array $tables): array
+{
+    $has = static fn(string $suffix): bool => in_array($prefix . $suffix, $tables, true);
+    $scalar = static function (string $sql) use ($db) {
+        $res = @$db->query($sql);
+        if (!$res) {
+            return null;
+        }
+        $row = $res->fetch_row();
+        return $row ? $row[0] : null;
+    };
+    $pfx = $db->real_escape_string($prefix);
+    return [
+        'siteUrl'  => $has('options') ? $scalar("SELECT option_value FROM `{$pfx}options` WHERE option_name='siteurl' LIMIT 1") : null,
+        'posts'    => $has('posts') ? $scalar("SELECT COUNT(*) FROM `{$pfx}posts` WHERE post_status NOT IN ('auto-draft','inherit')") : null,
+        'comments' => $has('comments') ? $scalar("SELECT COUNT(*) FROM `{$pfx}comments`") : null,
+        'users'    => $has('users') ? $scalar("SELECT COUNT(*) FROM `{$pfx}users`") : null,
+    ];
 }
 
 // Dumps only this site's tables (by prefix) as gzipped SQL to `out`, which the
@@ -395,27 +419,37 @@ function bp_do_archive(string $relative, array $exclude = []): array
     ];
 }
 
-// Extracts a zip the app uploaded over FTPS into the site folder.
+// Extracts an archive the app uploaded over FTPS into the site folder. Brain
+// Press pushes .tar.gz (the same archive it builds for an SSH push); .zip is
+// also accepted.
 function bp_extract(array $in): void
 {
-    if (!class_exists('ZipArchive')) {
-        bp_fail('This server has no ZipArchive; file sync over the connector is unavailable.', 500);
-    }
     $file = bp_resolve((string) ($in['file'] ?? ''));
     if (!is_readable($file)) {
         bp_fail('The archive to extract was not found.', 400);
     }
-    $zip = new ZipArchive();
-    if ($zip->open($file) !== true) {
-        bp_fail('Could not open the archive.', 500);
-    }
-    if (!$zip->extractTo(__DIR__)) {
+    if (preg_match('/\.zip$/i', $file)) {
+        if (!class_exists('ZipArchive')) {
+            bp_fail('This server has no ZipArchive.', 500);
+        }
+        $zip = new ZipArchive();
+        if ($zip->open($file) !== true || !$zip->extractTo(__DIR__)) {
+            bp_fail('Could not extract the archive.', 500);
+        }
+        $count = $zip->numFiles;
         $zip->close();
-        bp_fail('Could not extract the archive.', 500);
+        bp_ok(['entries' => $count]);
     }
-    $count = $zip->numFiles;
-    $zip->close();
-    bp_ok(['entries' => $count]);
+    if (!class_exists('PharData')) {
+        bp_fail('This server cannot read .tar.gz (no PharData).', 500);
+    }
+    try {
+        $tar = new PharData($file);
+        $tar->extractTo(__DIR__, null, true);
+    } catch (Throwable $error) {
+        bp_fail('Could not extract the archive: ' . $error->getMessage(), 500);
+    }
+    bp_ok(['extracted' => true]);
 }
 
 // Backs up the current database and files into a folder before a push, so the

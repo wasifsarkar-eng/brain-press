@@ -28,24 +28,6 @@ function cleanUsername(value) {
   return username;
 }
 
-// The public address of the no-SSH connector on the live site. https is required
-// (http only for a local development server).
-function normalizeConnectorUrl(raw) {
-  const text = String(raw ?? '').trim();
-  if (!text) throw new Error('Enter the connector address, such as https://yoursite.com/brainpress-connector.php.');
-  let url;
-  try {
-    url = new URL(text);
-  } catch {
-    throw new Error('The connector address is not a valid URL.');
-  }
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) {
-    throw new Error('The connector address must use https://.');
-  }
-  return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}`;
-}
-
 // Builds a cPanel account record from the form. Secrets are never stored on
 // the record; they live in the encrypted credential store under credentialId.
 // An account is either an SSH account (the default) or a no-SSH "connector"
@@ -90,7 +72,6 @@ function buildConnectorAccount(form, existingAccounts = []) {
   const host = cleanHost(form.host);
   const username = cleanUsername(form.username);
   const ftpPort = validPort(form.ftpPort ?? form.port, 21);
-  const connectorUrl = normalizeConnectorUrl(form.connectorUrl);
 
   const existing = existingAccounts.find((account) => account.id === form.id);
   const id = existing?.id || `acct-${crypto.randomBytes(6).toString('hex')}`;
@@ -103,7 +84,6 @@ function buildConnectorAccount(form, existingAccounts = []) {
     ftpPort,
     ftpSecure: form.ftpSecure !== false,
     username,
-    connectorUrl,
     webRoots: parseWebRoots(form.webRoots),
     credentialId,
     connectorSecretId: `${credentialId}-connector`,
@@ -144,18 +124,18 @@ function buildLiveTarget({ account, remotePath, liveUrl }) {
     throw new Error('A live target must be a connector (no-SSH) account.');
   }
   const normalizedPath = assertPathInAccount(account, remotePath);
-  let url = '';
+  // The live URL is required: it is also how the app reaches the connector
+  // (over HTTPS) once it is uploaded into this folder.
   const text = String(liveUrl ?? '').trim();
-  if (text) {
-    let parsed;
-    try {
-      parsed = new URL(text);
-    } catch {
-      throw new Error('The live site URL is not valid.');
-    }
-    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('The live site URL must start with http:// or https://.');
-    url = `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}`;
+  if (!text) throw new Error('Enter the live site URL, such as https://client-site.com.');
+  let parsed;
+  try {
+    parsed = new URL(text);
+  } catch {
+    throw new Error('The live site URL is not valid.');
   }
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('The live site URL must start with http:// or https://.');
+  const url = `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}`;
   return {
     transport: 'connector',
     accountId: account.id,
@@ -166,4 +146,4 @@ function buildLiveTarget({ account, remotePath, liveUrl }) {
   };
 }
 
-module.exports = { DEFAULT_WEB_ROOTS, accountType, assertPathInAccount, buildAccount, buildLiveTarget, findAccountForLink, normalizeConnectorUrl, parseWebRoots, publicAccount };
+module.exports = { DEFAULT_WEB_ROOTS, accountType, assertPathInAccount, buildAccount, buildLiveTarget, findAccountForLink, parseWebRoots, publicAccount };

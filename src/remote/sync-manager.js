@@ -12,6 +12,7 @@ const { buildUrlRewrite, parseSiteUrl } = require('./url-rewrite');
 const { adaptWpConfigForLocal, adaptWpConfigForServer, parseDbHost, parseWpConfig, wordpressHtaccess } = require('./wp-config');
 const scripts = require('./remote-scripts');
 const { normalizeRemotePath, remoteProjectKey } = require('./shell');
+const { ConnectorClient, CONNECTOR_BASENAME } = require('./connector-client');
 const { localSiteUrl } = require('../runtime/site-manager');
 const { isLocalOnlyFile, readWordPressVersion } = require('../runtime/site-tools');
 
@@ -662,7 +663,10 @@ class SyncManager {
     }
   }
 
-  async push(site, { scopes = {}, confirmation, acknowledgeDrift = false, onProgress = () => {} } = {}) {
+  async push(site, { scopes = {}, confirmation, acknowledgeDrift = false, target = 'dev', onProgress = () => {} } = {}) {
+    if (target === 'live') {
+      return this.pushToLive(site, { scopes, confirmation, acknowledgeDrift, onProgress });
+    }
     const account = this.accountForSite(site);
     const selected = Object.fromEntries(PUSH_SCOPES.map((scope) => [scope, Boolean(scopes[scope])]));
     if (!Object.values(selected).some(Boolean)) throw new Error('Choose at least one part of the site to push.');
@@ -771,6 +775,126 @@ class SyncManager {
         if (remoteUploads.length) await session.runScript(scripts.removeFilesScript(remoteUploads)).catch(() => {});
       }
     }));
+  }
+
+  // ---- No-SSH push to a live target, via the connector over FTPS + HTTPS.
+
+  connectorSourcePath() {
+    return path.join(__dirname, '..', '..', 'server', 'connector', 'brainpress-connector.php');
+  }
+
+  connectorFor(account, remoteDir, liveUrl) {
+    const password = this.runtime.credentialStore.get(account.credentialId);
+    const secret = this.runtime.credentialStore.get(account.connectorSecretId);
+    if (!secret) throw new Error('This live account is missing its connector secret. Re-save it in Settings.');
+    return new ConnectorClient({
+      url: `${liveUrl}/${CONNECTOR_BASENAME}`,
+      secret,
+      ftp: { host: account.host, port: account.ftpPort, user: account.username, password, secure: account.ftpSecure !== false, remoteDir }
+    });
+  }
+
+  // The connector reports plain counts; shape them like a server baseline so the
+  // same drift check can run.
+  connectorBaseline(stats) {
+    if (!stats) return null;
+    return {
+      posts: { count: Number(stats.posts) || 0, lastModified: '' },
+      comments: { count: Number(stats.comments) || 0, lastDate: '' },
+      users: Number(stats.users) || 0,
+      recordedAt: new Date().toISOString()
+    };
+  }
+
+  async pushToLive(site, { scopes = {}, confirmation, acknowledgeDrift = false, onProgress = () => {} } = {}) {
+    const { account, link } = this.targetForSite(site, 'live');
+    const selected = Object.fromEntries(PUSH_SCOPES.map((scope) => [scope, Boolean(scopes[scope])]));
+    if (!Object.values(selected).some(Boolean)) throw new Error('Choose at least one part of the site to push.');
+    const confirmText = link.path.split('/').pop();
+    if (String(confirmation || '').trim() !== confirmText) {
+      throw new Error(`Type ${confirmText} to confirm the live push.`);
+    }
+    const progress = (message, bytes) => onProgress({ phase: 'push', message, bytes });
+    const WORK = 'bp-brainpress-work';
+    return this.lockSite(site.id, async () => {
+      const connector = this.connectorFor(account, link.path, link.url);
+      const transfer = this.transferDirectory();
+      const op = stamp();
+      let deployed = false;
+      try {
+        progress('Uploading the connector to the live site', null);
+        await connector.deploy(this.connectorSourcePath());
+        deployed = true;
+
+        progress('Reading the live site', null);
+        const ping = await connector.ping();
+        if (ping.prefix !== site.database.tablePrefix) {
+          throw new Error(`The live site uses table prefix ${ping.prefix}, but this local copy uses ${site.database.tablePrefix}. Nothing was pushed.`);
+        }
+        const drift = describeDrift(link.baseline, this.connectorBaseline(ping.stats));
+        if (selected.database && drift.length && !acknowledgeDrift) {
+          throw new Error(`The live database may have changed since your last sync, and pushing it would overwrite those changes:\n${drift.join('\n')}`);
+        }
+
+        progress('Backing up the live site', null);
+        await connector.backup(`${WORK}/backup-${op}`);
+        if (selected.database) {
+          const localCopy = this.localBackupPath(site.id, 'live-before-push');
+          try {
+            await connector.downloadFile(`${WORK}/backup-${op}/db.sql.gz`, localCopy);
+            this.pruneLocalBackups(site.id);
+          } catch { /* a missing local copy is not fatal to the push */ }
+        }
+
+        const paths = (selected.themes || selected.plugins || selected.uploads || selected.core) ? this.pushPaths(site, selected) : [];
+        if (paths.length) {
+          progress('Packing local files', null);
+          const archive = path.join(transfer, 'files.tar.gz');
+          await this.buildFilesArchive(site, paths, archive);
+          progress('Uploading files', 0);
+          await connector.uploadFile(archive, `${WORK}/${op}-files.tar.gz`);
+          progress('Applying files on the live site', null);
+          await connector.extractFiles(`${WORK}/${op}-files.tar.gz`);
+        }
+        if (selected.database) {
+          progress('Preparing the database for the live site', null);
+          const databaseFile = path.join(transfer, 'database.sql.gz');
+          await this.buildDatabaseFile(site, buildUrlRewrite({ from: localSiteUrl(site), to: link.url }), databaseFile, {
+            prefix: ping.prefix,
+            serverTables: ping.tables
+          });
+          progress('Uploading the database', 0);
+          await connector.uploadFile(databaseFile, `${WORK}/${op}-database.sql.gz`);
+          progress('Importing the database on the live site', null);
+          await connector.importDatabase(`${WORK}/${op}-database.sql.gz`);
+        }
+        if (!paths.length && !selected.database) {
+          throw new Error('Nothing in the selected parts exists locally, so there is nothing to push.');
+        }
+
+        const after = await connector.ping().catch(() => null);
+        const at = new Date().toISOString();
+        const parts = PUSH_SCOPES.filter((scope) => selected[scope]);
+        const warnings = [];
+        if (selected.database && after?.stats?.siteUrl && comparableUrl(after.stats.siteUrl) !== comparableUrl(link.url)) {
+          warnings.push(`After the push the live site reports its URL as ${after.stats.siteUrl}, not ${link.url}.`);
+        }
+        const updated = this.siteManager.updateConfig(site, (config) => {
+          config.liveTarget.baseline = this.connectorBaseline(after?.stats) || config.liveTarget.baseline || null;
+          config.liveTarget.lastPushedAt = at;
+          config.liveTarget.history = [{
+            id: op, type: 'push-live', at, scopes: parts,
+            message: `Pushed ${parts.join(', ')} to live (${account.label})`
+          }, ...(config.liveTarget.history || [])].slice(0, HISTORY_LIMIT);
+        });
+        progress('Live push complete', null);
+        return { site: updated, backup: op, warnings };
+      } finally {
+        fs.rmSync(transfer, { recursive: true, force: true });
+        // Always take the connector and its secret off the live site.
+        if (deployed) await connector.remove().catch(() => {});
+      }
+    });
   }
 
   // What the publish dialog needs: the folder's state, cPanel's domains (for

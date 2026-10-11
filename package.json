@@ -41,7 +41,8 @@
       "src/**/*",
       "!src/**/*.test.js",
       "package.json",
-      "control.config.json"
+      "control.config.json",
+      "server/connector/brainpress-connector.php"
     ],
     "extraResources": [
       {

@@ -575,9 +575,14 @@ function registerHandlers() {
     const site = requireSite(siteId);
     const scopes = options?.scopes || {};
     const chosen = { database: Boolean(scopes.database), themes: Boolean(scopes.themes), plugins: Boolean(scopes.plugins), uploads: Boolean(scopes.uploads), core: Boolean(scopes.core) };
-    const result = await guarded('push', { ...siteDetail(site), scopes: Object.keys(chosen).filter((key) => chosen[key]) },
+    const target = options?.target === 'live' ? 'live' : 'dev';
+    const detail = target === 'live' && site.liveTarget
+      ? { site: site.name, host: site.liveTarget.host, account: site.liveTarget.username, remotePath: site.liveTarget.path }
+      : siteDetail(site);
+    const result = await guarded('push', { ...detail, target, scopes: Object.keys(chosen).filter((key) => chosen[key]) },
       () => syncManager.push(site, {
         scopes: chosen,
+        target,
         confirmation: String(options?.confirmation || ''),
         acknowledgeDrift: options?.acknowledgeDrift === true,
         onProgress: (event) => sendProgress('push', event)
