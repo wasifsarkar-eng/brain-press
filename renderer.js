@@ -347,12 +347,15 @@ function renderAccounts() {
   ui.accountsEmpty.hidden = accounts.length > 0;
   ui.accounts.innerHTML = accounts.map((account) => {
     const discovery = discoveries.get(account.id);
+    const isConnector = account.type === 'connector';
     const count = discovery?.data ? discovery.data.projects.filter((project) => project.wordpress).length : null;
+    const port = isConnector ? account.ftpPort : account.port;
+    const badge = isConnector ? 'Live' : (count === null ? (account.hostKeyFingerprint ? 'Verified' : 'New') : `${count} site${count === 1 ? '' : 's'}`);
     return `
     <button class="account-row${account.id === selectedAccountId ? ' is-selected' : ''}" data-account-id="${escapeHtml(account.id)}" type="button">
       <span class="tile account-tile">${icon('server')}</span>
-      <span class="row-text"><strong>${escapeHtml(account.label)}</strong><small>${escapeHtml(account.username)}@${escapeHtml(account.host)}${account.port !== 22 ? `:${escapeHtml(account.port)}` : ''}</small></span>
-      <span class="badge">${count === null ? (account.hostKeyFingerprint ? 'Verified' : 'New') : `${count} site${count === 1 ? '' : 's'}`}</span>
+      <span class="row-text"><strong>${escapeHtml(account.label)}</strong><small>${escapeHtml(account.username)}@${escapeHtml(account.host)}${port && port !== 22 && port !== 21 ? `:${escapeHtml(port)}` : ''}</small></span>
+      <span class="badge">${badge}</span>
     </button>`;
   }).join('');
   renderProjects();
@@ -365,6 +368,18 @@ function renderProjects() {
     return;
   }
   const discovery = discoveries.get(account.id) || { status: 'idle' };
+  if (account.type === 'connector') {
+    ui.projects.innerHTML = `
+      <div class="panel-title">
+        <div><h2>${escapeHtml(account.label)}</h2><small class="selectable">${escapeHtml(account.username)}@${escapeHtml(account.host)} · live (no SSH)</small></div>
+        <div class="panel-actions">
+          <button class="button button-quiet button-small" data-account-action="edit" type="button">Edit</button>
+          <button class="button button-ghost button-small danger-text" data-account-action="remove" type="button">Remove</button>
+        </div>
+      </div>
+      <div class="panel-status"><p>This is a live (no-SSH) target. It is not browsed or pulled from. Open a local site, choose <strong>Push</strong>, and link this account as the site's live target to push to it.</p></div>`;
+    return;
+  }
   const head = `
     <div class="panel-title">
       <div><h2>${escapeHtml(account.label)}</h2><small class="selectable">${escapeHtml(account.username)}@${escapeHtml(account.host)} · scanning ${escapeHtml(account.webRoots.join(', '))}</small></div>
@@ -696,33 +711,54 @@ async function pollRuntime() {
 
 // ---------- accounts
 function accountForm(account) {
+  const type = account?.type === 'connector' ? 'connector' : 'ssh';
   const isKey = account?.authType === 'key';
+  const connector = type === 'connector';
   return `
-    <p class="dialog-text">Brain Press signs in over SSH with your cPanel username. Your password or key passphrase is encrypted with Windows credential protection on this computer.</p>
+    <div class="field-grid">
+      <label class="field wide"><span>Connection type</span><select name="type">
+        <option value="ssh"${connector ? '' : ' selected'}>Dev server — SSH (pull &amp; push)</option>
+        <option value="connector"${connector ? ' selected' : ''}>Live site — no SSH (FTPS + connector)</option>
+      </select></label>
+    </div>
+    <p class="dialog-text type-note ssh-note"${connector ? ' hidden' : ''}>Signs in over SSH with your cPanel username. Your password or key passphrase is encrypted with Windows credential protection on this computer.</p>
+    <p class="dialog-text type-note connector-note"${connector ? '' : ' hidden'}>For hosts that block SSH. Files move over FTPS; a small connector runs the database and file work and is removed after each sync. Link this account to a site from that site's Push dialog.</p>
     <div class="field-grid">
       <label class="field wide"><span>Name</span><input name="label" maxlength="60" placeholder="Main hosting" value="${escapeHtml(account?.label || '')}" /></label>
-      <label class="field"><span>Server name</span><input name="host" required placeholder="server123.yourhost.com" value="${escapeHtml(account?.host || '')}" /></label>
-      <label class="field"><span>SSH port</span><input name="port" type="number" min="1" max="65535" value="${escapeHtml(account?.port || 22)}" /></label>
-      <label class="field"><span>cPanel username</span><input name="username" required placeholder="account" value="${escapeHtml(account?.username || '')}" /></label>
-      <label class="field"><span>Sign in with</span><select name="authType"><option value="password"${isKey ? '' : ' selected'}>Password</option><option value="key"${isKey ? ' selected' : ''}>SSH key</option></select></label>
-      <label class="field wide key-only"${isKey ? '' : ' hidden'}><span>Private key file</span><span class="input-with-button"><input name="privateKeyPath" placeholder="C:\\Users\\you\\.ssh\\id_ed25519" value="${escapeHtml(account?.privateKeyPath || '')}" /><button class="button button-quiet button-small" type="button" data-choose-key>Browse…</button></span></label>
-      <label class="field wide"><span class="secret-label">${isKey ? 'Key passphrase (if any)' : 'cPanel password'}</span><input name="secret" type="password" autocomplete="off" placeholder="${account ? 'Leave blank to keep the saved one' : ''}" /></label>
+      <label class="field"><span class="host-label">${connector ? 'FTP host' : 'Server name'}</span><input name="host" required placeholder="server123.yourhost.com" value="${escapeHtml(account?.host || '')}" /></label>
+      <label class="field ssh-only"${connector ? ' hidden' : ''}><span>SSH port</span><input name="port" type="number" min="1" max="65535" value="${escapeHtml(account?.port || 22)}" /></label>
+      <label class="field connector-only"${connector ? '' : ' hidden'}><span>FTP port</span><input name="ftpPort" type="number" min="1" max="65535" value="${escapeHtml(account?.ftpPort || 21)}" /></label>
+      <label class="field"><span class="user-label">${connector ? 'FTP username' : 'cPanel username'}</span><input name="username" required placeholder="account" value="${escapeHtml(account?.username || '')}" /></label>
+      <label class="field ssh-only"${connector ? ' hidden' : ''}><span>Sign in with</span><select name="authType"><option value="password"${isKey ? '' : ' selected'}>Password</option><option value="key"${isKey ? ' selected' : ''}>SSH key</option></select></label>
+      <label class="field wide key-only"${!connector && isKey ? '' : ' hidden'}><span>Private key file</span><span class="input-with-button"><input name="privateKeyPath" placeholder="C:\\Users\\you\\.ssh\\id_ed25519" value="${escapeHtml(account?.privateKeyPath || '')}" /><button class="button button-quiet button-small" type="button" data-choose-key>Browse…</button></span></label>
+      <label class="field wide"><span class="secret-label">${connector ? 'FTP password' : (isKey ? 'Key passphrase (if any)' : 'cPanel password')}</span><input name="secret" type="password" autocomplete="off" placeholder="${account ? 'Leave blank to keep the saved one' : ''}" /></label>
+      <label class="field wide connector-only"${connector ? '' : ' hidden'}><span class="checkbox-row"><input name="ftpSecure" type="checkbox" checked /><span>Use FTPS (encrypted). Turn off only if your host offers plain FTP.</span></span></label>
       <label class="field wide"><span>Folders to scan</span><input name="webRoots" value="${escapeHtml((account?.webRoots || ['public_html']).join(', '))}" /><small class="field-hint">Separate with commas. Add addon-domain folders such as example2.com if they live outside public_html.</small></label>
     </div>`;
 }
 
 function wireAccountForm(body) {
+  const typeSel = $('select[name="type"]', body);
   const authType = $('select[name="authType"]', body);
-  const syncAuth = () => {
+  const sync = () => {
+    const connector = typeSel.value === 'connector';
+    body.querySelectorAll('.ssh-only').forEach((el) => { el.hidden = connector; });
+    body.querySelectorAll('.connector-only').forEach((el) => { el.hidden = !connector; });
+    $('.ssh-note', body).hidden = connector;
+    $('.connector-note', body).hidden = !connector;
+    $('.host-label', body).textContent = connector ? 'FTP host' : 'Server name';
+    $('.user-label', body).textContent = connector ? 'FTP username' : 'cPanel username';
     const isKey = authType.value === 'key';
-    $('.key-only', body).hidden = !isKey;
-    $('.secret-label', body).textContent = isKey ? 'Key passphrase (if any)' : 'cPanel password';
+    $('.key-only', body).hidden = connector || !isKey;
+    $('.secret-label', body).textContent = connector ? 'FTP password' : (isKey ? 'Key passphrase (if any)' : 'cPanel password');
   };
-  authType.addEventListener('change', syncAuth);
+  typeSel.addEventListener('change', sync);
+  authType.addEventListener('change', sync);
   $('[data-choose-key]', body).addEventListener('click', async () => {
     const file = await bridge.chooseKeyFile();
     if (file) $('input[name="privateKeyPath"]', body).value = file;
   });
+  sync();
 }
 
 async function openAccountDialog(account) {
@@ -733,7 +769,9 @@ async function openAccountDialog(account) {
     submitLabel: account ? 'Save changes' : 'Save and connect',
     onOpen: wireAccountForm,
     onSubmit: async (form) => {
-      const payload = Object.fromEntries(new FormData(form).entries());
+      const data = new FormData(form);
+      const payload = Object.fromEntries(data.entries());
+      if (payload.type === 'connector') payload.ftpSecure = data.get('ftpSecure') === 'on';
       if (account) payload.id = account.id;
       return bridge.saveAccount(payload);
     }
@@ -759,6 +797,13 @@ async function confirmTrust(account, fingerprint) {
 async function loadProjects(accountId) {
   const account = state.accounts.find((entry) => entry.id === accountId);
   if (!account) return;
+  // A connector (live, no-SSH) account is not browsed or pulled from; it is a
+  // push target you link to a site from that site's Push dialog.
+  if (account.type === 'connector') {
+    discoveries.set(accountId, { status: 'connector' });
+    renderAccounts();
+    return;
+  }
   discoveries.set(accountId, { status: 'loading' });
   renderAccounts();
   try {
@@ -855,52 +900,140 @@ async function openPullDialog(accountId, remotePath) {
 }
 
 // ---------- push, refresh, restore
+// Links a site to a live (no-SSH, connector) target.
+async function openLiveTargetDialog(site) {
+  const connectors = (state.accounts || []).filter((account) => account.type === 'connector');
+  if (!connectors.length) {
+    alertDialog('Add a live account first', 'Add a cPanel account of type "Live site — no SSH" under cPanel accounts, then link it here.', 'Live target');
+    return null;
+  }
+  const current = site.liveTarget;
+  return openDialog({
+    kicker: 'Live target',
+    title: `Live target for ${site.name}`,
+    submitLabel: 'Save live target',
+    body: `
+      <p class="dialog-text">The no-SSH live copy of this site: which live account, its folder on that server, and the live URL.</p>
+      <div class="field-grid">
+        <label class="field wide"><span>Live account</span><select name="accountId">${connectors.map((account) => `<option value="${escapeHtml(account.id)}"${current?.accountId === account.id ? ' selected' : ''}>${escapeHtml(account.label)}</option>`).join('')}</select></label>
+        <label class="field wide"><span>Folder on the live server</span><input name="remotePath" required placeholder="public_html/clientsite" value="${escapeHtml(current?.path || '')}" /></label>
+        <label class="field wide"><span>Live site URL</span><input name="liveUrl" required placeholder="https://clientsite.com" value="${escapeHtml(current?.url || '')}" /></label>
+      </div>`,
+    onSubmit: async (form) => bridge.setLiveTarget(site.id, Object.fromEntries(new FormData(form).entries()))
+  });
+}
+
+const PUSH_SCOPE_DEFAULTS = { database: true, themes: true, plugins: true, uploads: false, core: false };
+
+function pushScopeList(site) {
+  return `<fieldset class="scope-list"><legend>What to push</legend>
+    ${Object.entries(PUSH_SCOPE_LABELS).map(([scope, [label, hint]]) => `<label class="checkbox-row"><input name="scope-${scope}" type="checkbox"${PUSH_SCOPE_DEFAULTS[scope] ? ' checked' : ''} /><span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(hint)}</small></span></label>`).join('')}
+  </fieldset>`;
+}
+
 async function openPushDialog(site) {
   let preview;
+  let devReady = false;
+  const canLive = Boolean(site.liveTarget) || (state.accounts || []).some((account) => account.type === 'connector');
+
+  const targetToggle = () => canLive ? `
+    <div class="field-grid"><label class="field wide"><span>Push to</span><select name="target" id="push-target">
+      <option value="dev">Dev server — SSH (${escapeHtml(site.remote?.host || 'origin')})</option>
+      <option value="live">Live site — no SSH${site.liveTarget ? ` (${escapeHtml(site.liveTarget.host)})` : ''}</option>
+    </select></label></div>` : '';
+
+  const renderDev = () => {
+    if (!devReady) {
+      setDialogBody(`${targetToggle()}<div class="panel-status"><span class="spinner" aria-hidden="true"></span>Checking the live site for changes since your last sync…</div>`);
+      wireTarget();
+      $('#action-submit').disabled = true;
+      return;
+    }
+    const drift = preview.drift.length
+      ? `<div class="drift-box"><strong>The live site changed since you pulled it</strong><ul>${preview.drift.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>
+         <label class="checkbox-row"><input name="acknowledgeDrift" type="checkbox" /><span><strong>Overwrite those live changes</strong><small>Needed only when pushing the database.</small></span></label></div>`
+      : '<p class="ok-note">No changes on the live site since your last sync.</p>';
+    setDialogBody(`${targetToggle()}
+      <p class="dialog-text">From <strong>${escapeHtml(preview.localUrl)}</strong> to <strong>${escapeHtml(preview.remoteUrl)}</strong> (${escapeHtml(preview.accountLabel)} · ${escapeHtml(preview.remotePath)}). The server is backed up first, and URLs are rewritten for the live site.</p>
+      ${preview.prefixMismatch ? '<p class="inline-warning">The server now uses a different table prefix. Pushing is blocked; pull the site again.</p>' : ''}
+      ${drift}
+      ${preview.warnings.map((warning) => `<p class="inline-warning">${escapeHtml(warning)}</p>`).join('')}
+      ${pushScopeList(site)}
+      <div class="field-grid"><label class="field wide"><span>Type <code class="confirm-term">${escapeHtml(preview.confirmationText)}</code> to confirm</span><input name="confirmation" autocomplete="off" required /></label></div>
+      <p class="dialog-text small">Files you deleted locally are not deleted on the server. wp-config.php and .htaccess on the server are never changed.</p>`);
+    wireTarget();
+    $('#action-submit').disabled = Boolean(preview.prefixMismatch);
+    $('#action-body input[name="confirmation"]')?.focus();
+  };
+
+  const renderLive = () => {
+    if (!site.liveTarget) {
+      setDialogBody(`${targetToggle()}
+        <div class="panel-status"><p>This site has no live target yet. Link one, then push to it over FTPS without SSH.</p>
+        <button class="button button-primary" type="button" data-link-live>Set up a live target…</button></div>`);
+      wireTarget();
+      $('[data-link-live]', $('#action-body'))?.addEventListener('click', async () => {
+        const saved = await openLiveTargetDialog(site);
+        if (saved) { applyState(saved); site = state.sites.find((entry) => entry.id === site.id) || site; renderLive(); }
+      });
+      $('#action-submit').disabled = true;
+      return;
+    }
+    const confirmWord = site.liveTarget.path.split('/').pop();
+    setDialogBody(`${targetToggle()}
+      <p class="dialog-text">From <strong>${escapeHtml(siteUrl(site))}</strong> to the live site <strong>${escapeHtml(site.liveTarget.url)}</strong> (${escapeHtml(site.liveTarget.username)}@${escapeHtml(site.liveTarget.host)} · ${escapeHtml(site.liveTarget.path)}), over FTPS without SSH. The live site is backed up first.</p>
+      <div class="drift-box"><strong>Live push</strong><ul><li>Brain Press cannot preview the live database from here.</li></ul>
+        <label class="checkbox-row"><input name="acknowledgeDrift" type="checkbox" /><span><strong>Overwrite live database changes</strong><small>Needed only when pushing the database. Leave the database unticked to push files only.</small></span></label></div>
+      ${pushScopeList(site)}
+      <div class="field-grid"><label class="field wide"><span>Type <code class="confirm-term">${escapeHtml(confirmWord)}</code> to confirm</span><input name="confirmation" autocomplete="off" required /></label></div>
+      <p class="panel-actions"><button class="button button-quiet button-small" type="button" data-link-live>Change live target…</button></p>`);
+    wireTarget();
+    $('[data-link-live]', $('#action-body'))?.addEventListener('click', async () => {
+      const saved = await openLiveTargetDialog(site);
+      if (saved) { applyState(saved); site = state.sites.find((entry) => entry.id === site.id) || site; renderLive(); }
+    });
+    $('#action-submit').disabled = false;
+    $('#action-body input[name="confirmation"]')?.focus();
+  };
+
+  function wireTarget() {
+    const select = $('#push-target');
+    if (select) select.addEventListener('change', () => (select.value === 'live' ? renderLive() : renderDev()));
+  }
+
   const options = await openDialog({
     kicker: 'Push to cPanel',
     title: `Push ${site.name}`,
     submitLabel: 'Back up server and push',
     danger: true,
-    body: '<div class="projects-status"><span class="spinner" aria-hidden="true"></span>Checking the live site for changes since your last sync…</div>',
+    body: '<div class="panel-status"><span class="spinner" aria-hidden="true"></span>Loading…</div>',
     onOpen: async () => {
-      const submit = $('#action-submit');
-      submit.disabled = true;
+      renderDev();
       try {
         preview = await bridge.pushPreview(site.id);
-        const drift = preview.drift.length
-          ? `<div class="drift-box"><strong>The live site changed since you pulled it</strong><ul>${preview.drift.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>
-             <label class="checkbox-row"><input name="acknowledgeDrift" type="checkbox" /><span><strong>Overwrite those live changes</strong><small>Needed only when pushing the database. Leave the database unchecked to push files only.</small></span></label></div>`
-          : '<p class="ok-note">No changes on the live site since your last sync.</p>';
-        const scopeDefaults = { database: true, themes: true, plugins: true, uploads: false, core: false };
-        setDialogBody(`
-          <p class="dialog-text">From <strong>${escapeHtml(preview.localUrl)}</strong> to <strong>${escapeHtml(preview.remoteUrl)}</strong> (${escapeHtml(preview.accountLabel)} · ${escapeHtml(preview.remotePath)}). The server is backed up first, and URLs are rewritten for the live site.</p>
-          ${preview.prefixMismatch ? '<p class="inline-warning">The server now uses a different table prefix. Pushing is blocked; pull the site again.</p>' : ''}
-          ${drift}
-          ${preview.warnings.map((warning) => `<p class="inline-warning">${escapeHtml(warning)}</p>`).join('')}
-          <fieldset class="scope-list"><legend>What to push</legend>
-            ${Object.entries(PUSH_SCOPE_LABELS).map(([scope, [label, hint]]) => `<label class="checkbox-row"><input name="scope-${scope}" type="checkbox"${scopeDefaults[scope] ? ' checked' : ''} /><span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(hint)}</small>${scope === 'core' && site.remote?.wordpressVersion && site.wordpressVersion && site.remote.wordpressVersion !== site.wordpressVersion
-              ? `<small class="scope-warning">This changes the live site from WordPress ${escapeHtml(site.remote.wordpressVersion)} to ${escapeHtml(site.wordpressVersion)}.</small>` : ''}</span></label>`).join('')}
-          </fieldset>
-          <div class="field-grid"><label class="field wide"><span>Type <code class="confirm-term">${escapeHtml(preview.confirmationText)}</code> to confirm</span><input name="confirmation" autocomplete="off" required /></label></div>
-          <p class="dialog-text small">Files you deleted locally are not deleted on the server. wp-config.php and .htaccess on the server are never changed.</p>`);
-        submit.disabled = Boolean(preview.prefixMismatch);
-        $('#action-body input[name="confirmation"]')?.focus();
+        devReady = true;
+        if (($('#push-target')?.value || 'dev') === 'dev') renderDev();
       } catch (error) {
-        setDialogBody('');
-        showDialogError(error.message);
+        devReady = true;
+        preview = { drift: [], warnings: [error.message], localUrl: siteUrl(site), remoteUrl: site.remote?.url || '', accountLabel: '', remotePath: site.remote?.path || '', confirmationText: (site.remote?.path || '').split('/').pop(), prefixMismatch: true };
+        if (($('#push-target')?.value || 'dev') === 'dev') renderDev();
       }
     },
     onSubmit: (form) => {
       const data = new FormData(form);
+      const target = data.get('target') === 'live' ? 'live' : 'dev';
       const scopes = Object.fromEntries(Object.keys(PUSH_SCOPE_LABELS).map((scope) => [scope, data.get(`scope-${scope}`) === 'on']));
       if (!Object.values(scopes).some(Boolean)) throw new Error('Choose at least one part of the site to push.');
-      if (String(data.get('confirmation') || '').trim() !== preview.confirmationText) throw new Error(`Type ${preview.confirmationText} exactly to confirm.`);
       const acknowledgeDrift = data.get('acknowledgeDrift') === 'on';
-      if (scopes.database && preview.drift.length && !acknowledgeDrift) {
+      const confirmWord = target === 'live' ? site.liveTarget.path.split('/').pop() : preview.confirmationText;
+      if (String(data.get('confirmation') || '').trim() !== confirmWord) throw new Error(`Type ${confirmWord} exactly to confirm.`);
+      if (scopes.database && target === 'dev' && preview.drift.length && !acknowledgeDrift) {
         throw new Error('The live database changed. Tick "Overwrite those live changes" or leave the database out of this push.');
       }
-      return { scopes, confirmation: preview.confirmationText, acknowledgeDrift };
+      if (scopes.database && target === 'live' && !acknowledgeDrift) {
+        throw new Error('Pushing the database to live overwrites it. Tick "Overwrite live database changes", or leave the database out.');
+      }
+      return { scopes, confirmation: confirmWord, acknowledgeDrift, target };
     }
   });
   if (!options) return;
