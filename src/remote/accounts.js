@@ -15,17 +15,49 @@ function parseWebRoots(value) {
   return roots.length ? roots : [...DEFAULT_WEB_ROOTS];
 }
 
-// Builds a cPanel account record from the form. Secrets are never stored on
-// the record; they live in the encrypted credential store under credentialId.
-// Re-saving keeps the id, credential reference, and trusted host key unless
-// the server address changes, in which case the host key must be re-verified.
-function buildAccount(form, existingAccounts = []) {
-  const label = String(form.label ?? '').trim();
-  const host = String(form.host ?? '').trim().replace(/^[a-z]+:\/\//i, '').replace(/[:/].*$/, '');
-  const username = String(form.username ?? '').trim();
+function cleanHost(value) {
+  const host = String(value ?? '').trim().replace(/^[a-z]+:\/\//i, '').replace(/[:/].*$/, '');
   if (!host) throw new Error('Enter the server name of the cPanel account, such as server123.yourhost.com.');
   if (!/^[A-Za-z0-9.-]+$/.test(host)) throw new Error('The server name can only contain letters, numbers, dots, and hyphens.');
-  if (!username || !/^[A-Za-z0-9._-]{1,64}$/.test(username)) throw new Error('Enter the cPanel username (letters, numbers, dots, underscores, or hyphens).');
+  return host;
+}
+
+function cleanUsername(value) {
+  const username = String(value ?? '').trim();
+  if (!username || !/^[A-Za-z0-9._-]{1,64}$/.test(username)) throw new Error('Enter the username (letters, numbers, dots, underscores, or hyphens).');
+  return username;
+}
+
+// The public address of the no-SSH connector on the live site. https is required
+// (http only for a local development server).
+function normalizeConnectorUrl(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) throw new Error('Enter the connector address, such as https://yoursite.com/brainpress-connector.php.');
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new Error('The connector address is not a valid URL.');
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) {
+    throw new Error('The connector address must use https://.');
+  }
+  return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}`;
+}
+
+// Builds a cPanel account record from the form. Secrets are never stored on
+// the record; they live in the encrypted credential store under credentialId.
+// An account is either an SSH account (the default) or a no-SSH "connector"
+// account that reaches a live site over FTPS plus the HTTPS connector.
+function buildAccount(form, existingAccounts = []) {
+  return (form.type === 'connector' ? buildConnectorAccount : buildSshAccount)(form, existingAccounts);
+}
+
+function buildSshAccount(form, existingAccounts = []) {
+  const label = String(form.label ?? '').trim();
+  const host = cleanHost(form.host);
+  const username = cleanUsername(form.username);
   const port = validPort(form.port, 22);
   const authType = form.authType === 'key' ? 'key' : 'password';
   const privateKeyPath = authType === 'key' ? String(form.privateKeyPath ?? '').trim() : '';
@@ -36,6 +68,7 @@ function buildAccount(form, existingAccounts = []) {
   const sameServer = existing && existing.host === host && existing.port === port;
   return {
     id,
+    type: 'ssh',
     label: label || `${username}@${host}`,
     host,
     port,
@@ -47,6 +80,39 @@ function buildAccount(form, existingAccounts = []) {
     hostKeyFingerprint: sameServer ? existing.hostKeyFingerprint || null : null,
     createdAt: existing?.createdAt || new Date().toISOString()
   };
+}
+
+// A no-SSH live target: files move over FTPS, and the HTTPS connector runs the
+// database and file operations. The FTP password lives in the credential store
+// under credentialId; the per-site connector secret under credentialId-connector.
+function buildConnectorAccount(form, existingAccounts = []) {
+  const label = String(form.label ?? '').trim();
+  const host = cleanHost(form.host);
+  const username = cleanUsername(form.username);
+  const ftpPort = validPort(form.ftpPort ?? form.port, 21);
+  const connectorUrl = normalizeConnectorUrl(form.connectorUrl);
+
+  const existing = existingAccounts.find((account) => account.id === form.id);
+  const id = existing?.id || `acct-${crypto.randomBytes(6).toString('hex')}`;
+  const credentialId = existing?.credentialId || `account-${id}`;
+  return {
+    id,
+    type: 'connector',
+    label: label || `${username}@${host} (live)`,
+    host,
+    ftpPort,
+    ftpSecure: form.ftpSecure !== false,
+    username,
+    connectorUrl,
+    webRoots: parseWebRoots(form.webRoots),
+    credentialId,
+    connectorSecretId: `${credentialId}-connector`,
+    createdAt: existing?.createdAt || new Date().toISOString()
+  };
+}
+
+function accountType(account) {
+  return account?.type === 'connector' ? 'connector' : 'ssh';
 }
 
 function publicAccount(account) {
@@ -70,4 +136,4 @@ function assertPathInAccount(account, remotePath) {
   return normalized;
 }
 
-module.exports = { DEFAULT_WEB_ROOTS, assertPathInAccount, buildAccount, findAccountForLink, parseWebRoots, publicAccount };
+module.exports = { DEFAULT_WEB_ROOTS, accountType, assertPathInAccount, buildAccount, findAccountForLink, normalizeConnectorUrl, parseWebRoots, publicAccount };
