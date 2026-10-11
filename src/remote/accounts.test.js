@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { accountType, buildAccount, normalizeConnectorUrl, publicAccount } = require('./accounts');
+const { accountType, buildAccount, buildLiveTarget, normalizeConnectorUrl, publicAccount } = require('./accounts');
 
 test('an SSH account is the default and is tagged as such', () => {
   const account = buildAccount({ host: 'dev.example.com', username: 'devuser', port: 22 });
@@ -57,4 +57,21 @@ test('publicAccount still hides the credential id for both types', () => {
   const connector = buildAccount({ type: 'connector', host: 'ftp.c.com', username: 'u', connectorUrl: 'https://c.com/c.php' });
   assert.equal(publicAccount(connector).credentialId, undefined);
   assert.equal(publicAccount(connector).connectorSecretId, `${connector.credentialId}-connector`);
+});
+
+test('a live target links a site to a connector account, folder, and URL', () => {
+  const account = buildAccount({ type: 'connector', host: 'ftp.c.com', username: 'u', connectorUrl: 'https://c.com/c.php', webRoots: 'public_html' });
+  const link = buildLiveTarget({ account, remotePath: 'public_html/shop', liveUrl: 'https://shop.com/' });
+  assert.deepEqual(link, {
+    transport: 'connector', accountId: account.id, host: 'ftp.c.com', username: 'u',
+    path: 'public_html/shop', url: 'https://shop.com'
+  });
+});
+
+test('a live target refuses an SSH account and an out-of-root folder', () => {
+  const ssh = buildAccount({ host: 'dev.com', username: 'd' });
+  assert.throws(() => buildLiveTarget({ account: ssh, remotePath: 'public_html' }), /connector/);
+  const connector = buildAccount({ type: 'connector', host: 'ftp.c.com', username: 'u', connectorUrl: 'https://c.com/c.php', webRoots: 'public_html' });
+  assert.throws(() => buildLiveTarget({ account: connector, remotePath: 'mail/x' }), /outside the folders/);
+  assert.throws(() => buildLiveTarget({ account: connector, remotePath: 'public_html', liveUrl: 'ftp://bad' }), /http/);
 });

@@ -45,6 +45,8 @@ contextBridge.exposeInMainWorld('brainpress', {
   inspectProject: (accountId, remotePath) => ipcRenderer.invoke('remote:inspect', accountId, remotePath),
   pullProject: (request) => ipcRenderer.invoke('remote:pull', request),
   refreshSite: (id, options) => ipcRenderer.invoke('site:refresh', id, options),
+  setLiveTarget: (id, form) => ipcRenderer.invoke('site:set-live-target', id, form),
+  clearLiveTarget: (id) => ipcRenderer.invoke('site:clear-live-target', id),
   pushPreview: (id) => ipcRenderer.invoke('site:push-preview', id),
   pushSite: (id, options) => ipcRenderer.invoke('site:push', id, options),
   publishTargets: (accountId, remotePath) => ipcRenderer.invoke('remote:publish-targets', accountId, remotePath),

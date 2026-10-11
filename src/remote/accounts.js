@@ -136,4 +136,34 @@ function assertPathInAccount(account, remotePath) {
   return normalized;
 }
 
-module.exports = { DEFAULT_WEB_ROOTS, accountType, assertPathInAccount, buildAccount, findAccountForLink, normalizeConnectorUrl, parseWebRoots, publicAccount };
+// A link from a local site to a live (no-SSH, connector) target: which account,
+// the folder on that server, and the live URL. The site keeps host and username
+// too, so it re-links after the workspace moves to another computer.
+function buildLiveTarget({ account, remotePath, liveUrl }) {
+  if (accountType(account) !== 'connector') {
+    throw new Error('A live target must be a connector (no-SSH) account.');
+  }
+  const normalizedPath = assertPathInAccount(account, remotePath);
+  let url = '';
+  const text = String(liveUrl ?? '').trim();
+  if (text) {
+    let parsed;
+    try {
+      parsed = new URL(text);
+    } catch {
+      throw new Error('The live site URL is not valid.');
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('The live site URL must start with http:// or https://.');
+    url = `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}`;
+  }
+  return {
+    transport: 'connector',
+    accountId: account.id,
+    host: account.host,
+    username: account.username,
+    path: normalizedPath,
+    url
+  };
+}
+
+module.exports = { DEFAULT_WEB_ROOTS, accountType, assertPathInAccount, buildAccount, buildLiveTarget, findAccountForLink, normalizeConnectorUrl, parseWebRoots, publicAccount };

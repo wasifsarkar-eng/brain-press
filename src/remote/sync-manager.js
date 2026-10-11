@@ -4,7 +4,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 const tar = require('tar');
-const { assertPathInAccount, findAccountForLink } = require('./accounts');
+const { accountType, assertPathInAccount, buildLiveTarget, findAccountForLink } = require('./accounts');
 const { HostKeyError, RemoteCommandError, SshSession } = require('./ssh-session');
 const { SessionPool } = require('./session-pool');
 const { MysqlCompatTransform, serverTableNamer } = require('./sql-compat');
@@ -190,6 +190,34 @@ class SyncManager {
     const account = findAccountForLink(this.getAccounts(), site.remote);
     if (!account) throw new Error(`Add the cPanel account ${site.remote.username}@${site.remote.host} again to sync ${site.name}.`);
     return account;
+  }
+
+  // Links a site to a live (no-SSH, connector) target, so a push can go to the
+  // live server as well as the dev server it was pulled from.
+  setLiveTarget(site, { accountId, remotePath, liveUrl } = {}) {
+    const account = this.account(accountId);
+    if (accountType(account) !== 'connector') {
+      throw new Error('Pick a connector (no-SSH) account as the live target.');
+    }
+    const liveTarget = buildLiveTarget({ account, remotePath, liveUrl });
+    this.siteManager.updateConfig(site, (stored) => { stored.liveTarget = liveTarget; });
+    return liveTarget;
+  }
+
+  clearLiveTarget(site) {
+    this.siteManager.updateConfig(site, (stored) => { delete stored.liveTarget; });
+  }
+
+  // The account and link for a chosen push target: 'live' (connector) or the
+  // default 'dev' (the SSH server the site was pulled from).
+  targetForSite(site, which = 'dev') {
+    if (which === 'live') {
+      if (!site.liveTarget) throw new Error(`${site.name} has no live target yet. Link one first.`);
+      const account = findAccountForLink(this.getAccounts(), site.liveTarget);
+      if (!account) throw new Error(`Add the live account ${site.liveTarget.username}@${site.liveTarget.host} again to sync ${site.name}.`);
+      return { transport: 'connector', account, link: site.liveTarget };
+    }
+    return { transport: 'ssh', account: this.accountForSite(site), link: site.remote };
   }
 
   async openSession(account) {

@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, screen, shell } = require('electron');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { RuntimeManager } = require('./runtime/runtime-manager');
@@ -473,10 +474,18 @@ function registerHandlers() {
     const next = buildAccount(input, state.accounts);
     const isNew = !state.accounts.some((account) => account.id === next.id);
     const secret = String(input.secret || '');
-    if (secret) runtimeManager.credentialStore.set(next.credentialId, secret);
-    else if (isNew && next.authType === 'password') throw new Error('Enter the cPanel password for this account.');
-    if (!isNew && input.authType !== undefined && next.authType === 'key' && !secret) {
-      try { runtimeManager.credentialStore.delete(next.credentialId); } catch {}
+    if (next.type === 'connector') {
+      // The FTP password, plus a generated per-account connector secret the app
+      // uploads to each live site so the connector can verify its requests.
+      if (secret) runtimeManager.credentialStore.set(next.credentialId, secret);
+      else if (isNew) throw new Error('Enter the FTP password for this live account.');
+      runtimeManager.credentialStore.getOrCreate(next.connectorSecretId, () => crypto.randomBytes(32).toString('hex'));
+    } else {
+      if (secret) runtimeManager.credentialStore.set(next.credentialId, secret);
+      else if (isNew && next.authType === 'password') throw new Error('Enter the cPanel password for this account.');
+      if (!isNew && input.authType !== undefined && next.authType === 'key' && !secret) {
+        try { runtimeManager.credentialStore.delete(next.credentialId); } catch {}
+      }
     }
     state.accounts = [...state.accounts.filter((account) => account.id !== next.id), next];
     saveState();
@@ -487,7 +496,9 @@ function registerHandlers() {
   ipcMain.handle('account:delete', async (_event, accountId) => {
     const account = requireAccount(accountId);
     syncManager.forgetAccount(account.id);
-    try { runtimeManager.credentialStore.delete(account.credentialId); } catch {}
+    for (const key of [account.credentialId, account.connectorSecretId].filter(Boolean)) {
+      try { runtimeManager.credentialStore.delete(key); } catch {}
+    }
     state.accounts = state.accounts.filter((entry) => entry.id !== account.id);
     saveState();
     return publicState();
@@ -541,6 +552,21 @@ function registerHandlers() {
       onProgress: (event) => sendProgress('refresh', event)
     }));
     return { ...(await publicState()), warnings: result.warnings };
+  });
+
+  ipcMain.handle('site:set-live-target', async (_event, siteId, form) => {
+    const account = requireAccount(form?.accountId);
+    syncManager.setLiveTarget(requireSite(siteId), {
+      accountId: account.id,
+      remotePath: String(form?.remotePath || ''),
+      liveUrl: String(form?.liveUrl || '')
+    });
+    return publicState();
+  });
+
+  ipcMain.handle('site:clear-live-target', async (_event, siteId) => {
+    syncManager.clearLiveTarget(requireSite(siteId));
+    return publicState();
   });
 
   ipcMain.handle('site:push-preview', async (_event, siteId) => syncManager.pushPreview(requireSite(siteId)));
