@@ -48,7 +48,10 @@ if ($action === 'enroll') {
     }
     $device = $input['device'] ?? [];
     $id = bin2hex(random_bytes(12));
-    $status = !empty($config['auto_approve']) ? 'approved' : 'pending';
+    // New computers are approved by default and can work immediately; set
+    // auto_approve to false in config.php to require manual approval instead.
+    // Either way, every computer is listed and can be blocked from the dashboard.
+    $status = (array_key_exists('auto_approve', $config) && $config['auto_approve'] === false) ? 'pending' : 'approved';
     $stmt = bp_db()->prepare(
         'INSERT INTO devices (id, secret, hostname, os_user, platform, app_version, status, enrolled_at, last_seen_at, last_ip, accounts, sites)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'

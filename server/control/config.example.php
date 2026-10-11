@@ -21,8 +21,9 @@ return [
     // with:  php -r "echo password_hash('your-password', PASSWORD_DEFAULT);"
     'dashboard_password_hash' => '$2y$10$replace.this.with.a.real.bcrypt.hash',
 
-    // Newly enrolled computers start as 'pending' and cannot use cPanel until
-    // you approve them. Set to true only if you would rather approve first and
-    // let trusted machines work immediately (not recommended).
-    'auto_approve' => false,
+    // true  (default): new computers are approved automatically and can work
+    //                  right away; you still see every one and can block any.
+    // false          : new computers start as 'pending' and cannot use cPanel
+    //                  until you approve them from the dashboard.
+    'auto_approve' => true,
 ];
