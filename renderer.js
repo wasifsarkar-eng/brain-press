@@ -494,7 +494,7 @@ function renderRemoteSection(site) {
     </dl>
     <div class="panel-actions">
       <button class="button button-primary button-small" data-action="push" type="button"${account ? '' : ' disabled'}>${icon('upload')}Push to cPanel…</button>
-      <button class="button button-quiet button-small" data-action="refresh" type="button"${account ? '' : ' disabled'}>${icon('download')}Refresh from cPanel…</button>
+      <button class="button button-quiet button-small" data-action="refresh" type="button"${account ? '' : ' disabled'}>${icon('download')}Update Copy from cPanel…</button>
     </div>
     ${history ? `<div class="subsection-label">${icon('history')}History</div><ol class="history-list">${history}</ol>` : ''}
   </section>`;
@@ -879,7 +879,7 @@ async function openPullDialog(accountId, remotePath) {
             <dt>PHP</dt><dd>${escapeHtml(describeServerPhp(inspection.php))}</dd>
           </dl>
           ${inspection.warnings.map((warning) => `<p class="inline-warning">${escapeHtml(warning)}</p>`).join('')}
-          ${existing ? '<p class="inline-warning">You already have a local copy of this project. Pulling again creates a second copy; use "Refresh from cPanel" on the existing site to update it instead.</p>' : ''}
+          ${existing ? '<p class="inline-warning">You already have a local copy of this project. Pulling again creates a second copy; use "Update Copy from cPanel" on the existing site to update it instead.</p>' : ''}
           <div class="field-grid">
             <label class="field wide"><span>Local site name</span><input name="name" maxlength="60" required value="${escapeHtml(inspection.name + (existing ? ' copy' : ''))}" /></label>
           </div>
@@ -1198,9 +1198,9 @@ async function openPublishDialog(site) {
 
 async function openRefreshDialog(site) {
   const options = await openDialog({
-    kicker: 'Refresh from cPanel',
+    kicker: 'Update Copy from cPanel',
     title: `Replace your local copy of ${site.name}?`,
-    submitLabel: 'Refresh local copy',
+    submitLabel: 'Update local copy',
     danger: true,
     body: `<p class="dialog-text">Brain Press downloads the current live site and replaces this local copy. Your local database is backed up first. Your local wp-config.php is kept.</p>
       <label class="checkbox-row"><input name="includeFiles" type="checkbox" checked /><span><strong>Files too</strong><small>Untick to refresh only the database. Local file edits that are not on the server will be overwritten if ticked.</small></span></label>`,
@@ -1208,12 +1208,12 @@ async function openRefreshDialog(site) {
   });
   if (!options) return;
   try {
-    const result = await runOperation(`Refreshing ${site.name}`, (opId) => bridge.refreshSite(site.id, { ...options, opId }));
+    const result = await runOperation(`Updating ${site.name}`, (opId) => bridge.refreshSite(site.id, { ...options, opId }));
     applyState(result);
     render();
-    notify('Local copy refreshed from the server.');
+    notify('Local copy updated from the server.');
   } catch (error) {
-    alertDialog('The refresh did not finish', `${error.message}\n\nYour previous local database is in Local backups.`, 'Refresh failed');
+    alertDialog('The update did not finish', `${error.message}\n\nYour previous local database is in Local backups.`, 'Update failed');
   }
 }
 
