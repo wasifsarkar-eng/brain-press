@@ -111,6 +111,7 @@ async function guarded(action, detail, run) {
     return result;
   } catch (error) {
     controlClient?.logEvent({ type: 'action', action, detail, outcome: 'error', message: error.message });
+    runtimeManager?.logger?.warn?.('operation-failed', { action, ...detail, message: error.message });
     throw error;
   }
 }
