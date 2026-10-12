@@ -1064,6 +1064,7 @@ async function openPushDialog(site) {
     // A push that failed after the server backup adds a history entry with Restore.
     await refreshState().catch(() => {});
     render();
+    if (isRemoteMissing(error)) { await offerRemoteMissing(site); return; }
     alertDialog('The push did not finish', `${cleanIpcError(error)}\n\nIf the server was partly updated, use Restore in the site's history.`, 'Push failed');
   }
 }
@@ -1196,6 +1197,36 @@ async function openPublishDialog(site) {
   }
 }
 
+// True when an update/push failed because the site no longer exists on the
+// server (its wp-config.php is gone).
+function isRemoteMissing(error) {
+  return /is missing or not readable/i.test(cleanIpcError(error));
+}
+
+// The site was deleted on cPanel. Offer to re-publish it there, or delete the
+// local copy, instead of leaving a dead link.
+async function offerRemoteMissing(site) {
+  const choice = await openDialog({
+    kicker: 'Site not found on cPanel',
+    title: `${site.name} is gone from the server`,
+    danger: true,
+    hideSubmit: true,
+    body: `
+      <p class="dialog-text">The server copy${site.remote?.path ? ` at <strong>${escapeHtml(site.remote.path)}</strong>` : ''} no longer exists, so Brain Press can't update this local copy from it. Your local files and database are untouched.</p>
+      <p class="dialog-text">What would you like to do?</p>
+      <div class="choice-actions">
+        <button class="button button-primary" type="button" data-choice="publish"><span data-icon="upload"></span>Re-publish to cPanel…</button>
+        <button class="button button-danger" type="button" data-choice="delete"><span data-icon="trash"></span>Delete the local copy…</button>
+        <button class="button button-quiet" type="button" data-choice="cancel">Keep it, do nothing</button>
+      </div>`,
+    onOpen: (body) => {
+      body.querySelectorAll('[data-choice]').forEach((button) => button.addEventListener('click', () => closeDialog(button.dataset.choice)));
+    }
+  });
+  if (choice === 'publish') return openPublishDialog(site);
+  if (choice === 'delete') return openDeleteDialog(site);
+}
+
 async function openRefreshDialog(site) {
   const options = await openDialog({
     kicker: 'Update Copy from cPanel',
@@ -1213,6 +1244,7 @@ async function openRefreshDialog(site) {
     render();
     notify('Local copy updated from the server.');
   } catch (error) {
+    if (isRemoteMissing(error)) { await offerRemoteMissing(site); return; }
     alertDialog('The update did not finish', `${error.message}\n\nYour previous local database is in Local backups.`, 'Update failed');
   }
 }
