@@ -743,3 +743,12 @@ select { appearance: auto; }
 .branch-chip .icon { width: 12px; height: 12px; }
 .branch-chip.is-current { color: var(--accent-text); border-color: var(--border-accent); background: var(--accent-soft); }
 .branch-actions { margin-left: auto; }
+
+/* Non-blocking activity panel: background operations (pull, push, …) */
+.activity { position: fixed; right: 16px; bottom: 16px; z-index: 60; display: flex; flex-direction: column; gap: 8px; max-width: 340px; }
+.activity[hidden] { display: none; }
+.activity-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--radius); background: var(--dialog-bg); border: var(--border-width) solid var(--border-strong); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); animation: activity-in 160ms ease-out; }
+.activity-text { display: flex; flex-direction: column; min-width: 0; }
+.activity-text strong { font-size: 12.5px; }
+.activity-msg { color: var(--fg-muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
+@keyframes activity-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }

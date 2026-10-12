@@ -1,7 +1,7 @@
 {
   "name": "brain-press",
   "productName": "Brain Press",
-  "version": "0.6.4",
+  "version": "0.7.0",
   "private": true,
   "author": "Muhammad Wasif",
   "description": "Pull WordPress sites from cPanel, work on them locally, and push them back safely.",

@@ -57,7 +57,8 @@ const ui = {
   toast: $('#toast'),
   dialog: $('#action-dialog'),
   dialogForm: $('#action-form'),
-  progress: $('#progress-dialog')
+  progress: $('#progress-dialog'),
+  activity: $('#activity')
 };
 
 let state = { workspacePath: '', sites: [], accounts: [], runtime: null };
@@ -222,37 +223,53 @@ function alertDialog(title, message, kicker = 'Please review') {
   });
 }
 
-// ---------- progress for long operations
-let progressUnsubscribe = null;
+// ---------- non-blocking progress for long operations
+//
+// Operations run in the background and show up in a side "activity" panel, so
+// you can keep working on other sites while a pull or push runs. Each operation
+// has its own id; progress events carry that id so concurrent operations never
+// mix. The main process still refuses two operations on the SAME site at once.
+const activeOps = new Map();
+let progressRouted = false;
+let opCounter = 0;
 
-async function runOperation(title, operation) {
-  const log = $('#progress-log');
-  log.innerHTML = '';
-  $('#progress-title').textContent = title;
-  $('#progress-message').textContent = 'Starting…';
-  let lastMessage = '';
-  progressUnsubscribe?.();
-  progressUnsubscribe = bridge.onProgress((event) => {
-    const message = event.bytes ? `${event.message} · ${formatBytes(event.bytes)}` : event.message;
-    $('#progress-message').textContent = message;
-    if (event.message !== lastMessage) {
-      lastMessage = event.message;
-      const item = document.createElement('li');
-      item.textContent = event.message;
-      log.appendChild(item);
-      log.scrollTop = log.scrollHeight;
-    }
+function ensureProgressRouting() {
+  if (progressRouted) return;
+  progressRouted = true;
+  bridge.onProgress((event) => {
+    const op = activeOps.get(event.opId);
+    if (!op) return;
+    op.messageEl.textContent = event.bytes ? `${event.message} · ${formatBytes(event.bytes)}` : (event.message || '');
   });
-  ui.progress.showModal();
+}
+
+function addActivity(opId, title) {
+  ensureProgressRouting();
+  const item = document.createElement('div');
+  item.className = 'activity-item';
+  item.innerHTML = `<span class="spinner" aria-hidden="true"></span><span class="activity-text"><strong>${escapeHtml(title)}</strong><small class="activity-msg">Starting…</small></span>`;
+  ui.activity.appendChild(item);
+  ui.activity.hidden = false;
+  activeOps.set(opId, { item, messageEl: item.querySelector('.activity-msg') });
+}
+
+function removeActivity(opId) {
+  const op = activeOps.get(opId);
+  if (op) { op.item.remove(); activeOps.delete(opId); }
+  if (!activeOps.size) ui.activity.hidden = true;
+}
+
+// `operation` receives the operation id so it can pass it to the IPC call; the
+// progress events for that call then flow back to this operation's entry.
+async function runOperation(title, operation) {
+  const opId = `op-${Date.now()}-${++opCounter}`;
+  addActivity(opId, title);
   try {
-    return await operation();
+    return await operation(opId);
   } finally {
-    progressUnsubscribe?.();
-    progressUnsubscribe = null;
-    ui.progress.close();
+    removeActivity(opId);
   }
 }
-ui.progress.addEventListener('cancel', (event) => event.preventDefault());
 
 // ---------- rendering
 function matchesSearch(...values) {
@@ -884,7 +901,7 @@ async function openPullDialog(accountId, remotePath) {
   });
   if (!request || !inspection) return;
   try {
-    const result = await runOperation(`Pulling ${remotePath.split('/').pop()}`, () => bridge.pullProject(request));
+    const result = await runOperation(`Pulling ${remotePath.split('/').pop()}`, (opId) => bridge.pullProject({ ...request, opId }));
     applyState(result);
     const discovery = discoveries.get(accountId);
     if (discovery?.status === 'ready') {
@@ -1038,7 +1055,7 @@ async function openPushDialog(site) {
   });
   if (!options) return;
   try {
-    const result = await runOperation(`Pushing ${site.name}`, () => bridge.pushSite(site.id, options));
+    const result = await runOperation(`Pushing ${site.name}`, (opId) => bridge.pushSite(site.id, { ...options, opId }));
     applyState(result);
     render();
     notify(`Pushed. Server backup ${result.backup} can be restored from the site's history.`);
@@ -1168,7 +1185,7 @@ async function openPublishDialog(site) {
   checkSeq += 1;
   if (!options) return;
   try {
-    const result = await runOperation(`Publishing ${site.name}`, () => bridge.publishSite(site.id, options));
+    const result = await runOperation(`Publishing ${site.name}`, (opId) => bridge.publishSite(site.id, { ...options, opId }));
     applyState(result);
     render();
     notify(`Published to ${options.path}. Push sends later changes.`);
@@ -1191,7 +1208,7 @@ async function openRefreshDialog(site) {
   });
   if (!options) return;
   try {
-    const result = await runOperation(`Refreshing ${site.name}`, () => bridge.refreshSite(site.id, options));
+    const result = await runOperation(`Refreshing ${site.name}`, (opId) => bridge.refreshSite(site.id, { ...options, opId }));
     applyState(result);
     render();
     notify('Local copy refreshed from the server.');
@@ -1216,7 +1233,7 @@ async function openRestoreDialog(site, backupId) {
   });
   if (!confirmed) return;
   try {
-    applyState(await runOperation('Restoring the server backup', () => bridge.restoreBackup(site.id, backupId, confirmation)));
+    applyState(await runOperation('Restoring the server backup', (opId) => bridge.restoreBackup(site.id, backupId, confirmation, opId)));
     render();
     notify('Server restored.');
   } catch (error) {
@@ -1336,7 +1353,7 @@ async function openWordPressDialog(site) {
   });
   if (!version) return;
   try {
-    applyState(await runOperation(`Installing WordPress ${version}`, () => bridge.setWordPressVersion(site.id, version)));
+    applyState(await runOperation(`Installing WordPress ${version}`, (opId) => bridge.setWordPressVersion(site.id, version, opId)));
     render();
     notify(`${site.name} now runs WordPress ${version}. The previous database is in Local backups.`);
   } catch (error) {

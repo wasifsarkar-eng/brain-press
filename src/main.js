@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, safeStorage, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, ipcMain, safeStorage, screen, shell } = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -45,8 +45,61 @@ let syncManager;
 let siteTools;
 let controlClient;
 let mainWindow;
+let tray = null;
 let isQuitting = false;
 let isWiping = false;
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+// A system-tray icon so Brain Press can keep running (local sites, background
+// pulls and pushes) after the window is closed.
+function ensureTray() {
+  if (tray) return tray;
+  const image = nativeImage.createFromPath(path.join(app.getAppPath(), 'assets', 'tray-icon.png'));
+  tray = new Tray(image);
+  tray.setToolTip('Brain Press');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Brain Press', click: () => showMainWindow() },
+    { type: 'separator' },
+    { label: 'Quit Brain Press', click: () => app.quit() }
+  ]));
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
+  return tray;
+}
+
+function hideToTray() {
+  ensureTray();
+  mainWindow.hide();
+}
+
+// Asks, on the first accidental close, whether to keep running in the tray or
+// quit; the choice can be remembered.
+async function handleCloseRequest() {
+  if (state.closeAction === 'tray') return hideToTray();
+  if (state.closeAction === 'quit') return app.quit();
+  const { response, checkboxChecked } = await dialog.showMessageBox(mainWindow, {
+    type: 'question',
+    buttons: ['Minimize to tray', 'Quit', 'Cancel'],
+    defaultId: 0,
+    cancelId: 2,
+    title: 'Close Brain Press',
+    message: 'Keep Brain Press running in the background?',
+    detail: 'Minimize to the system tray to keep local sites and any running pulls or pushes going, or quit completely. You can always quit from the tray icon.',
+    checkboxLabel: "Remember my choice (don't ask again)",
+    noLink: true
+  });
+  if (response === 2) return;
+  const action = response === 0 ? 'tray' : 'quit';
+  if (checkboxChecked) { state.closeAction = action; saveState(); }
+  if (action === 'tray') hideToTray();
+  else app.quit();
+}
 
 // Wraps a cPanel action so the company dashboard must approve this computer
 // first, and so the action (and its result) is reported to the dashboard.
@@ -180,12 +233,19 @@ function createWindow() {
     }, 400);
   };
   for (const event of ['resized', 'moved', 'maximize', 'unmaximize']) mainWindow.on(event, rememberBounds);
-  mainWindow.on('close', () => {
-    if (!boundsTimer) return;
-    clearTimeout(boundsTimer);
-    if (!mainWindow.isMinimized() && !mainWindow.isFullScreen()) {
-      state.window = captureBounds(mainWindow);
-      saveState();
+  mainWindow.on('close', (event) => {
+    if (boundsTimer) {
+      clearTimeout(boundsTimer);
+      if (!mainWindow.isMinimized() && !mainWindow.isFullScreen()) {
+        state.window = captureBounds(mainWindow);
+        saveState();
+      }
+    }
+    // Unless the app is really quitting, closing the window offers to keep
+    // Brain Press running in the tray instead.
+    if (!isQuitting) {
+      event.preventDefault();
+      handleCloseRequest();
     }
   });
 
@@ -284,8 +344,8 @@ function updateMenu() {
   })));
 }
 
-function sendProgress(operation, event) {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('brainpress:progress', { operation, ...event });
+function sendProgress(opId, operation, event) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('brainpress:progress', { opId, operation, ...event });
 }
 
 function requireSite(siteId) {
@@ -540,7 +600,7 @@ function registerHandlers() {
         name: String(request?.name || '').trim(),
         includeUploads: request?.includeUploads !== false,
         workspacePath: state.workspacePath,
-        onProgress: (event) => sendProgress('pull', event)
+        onProgress: (event) => sendProgress(request?.opId, 'pull', event)
       }));
     return { ...(await publicState()), selectedSiteId: result.site.id, warnings: result.warnings };
   });
@@ -549,7 +609,7 @@ function registerHandlers() {
     const site = requireSite(siteId);
     const result = await guarded('refresh', siteDetail(site), () => syncManager.refresh(site, {
       includeFiles: options?.includeFiles !== false,
-      onProgress: (event) => sendProgress('refresh', event)
+      onProgress: (event) => sendProgress(options?.opId, 'refresh', event)
     }));
     return { ...(await publicState()), warnings: result.warnings };
   });
@@ -585,7 +645,7 @@ function registerHandlers() {
         target,
         confirmation: String(options?.confirmation || ''),
         acknowledgeDrift: options?.acknowledgeDrift === true,
-        onProgress: (event) => sendProgress('push', event)
+        onProgress: (event) => sendProgress(options?.opId, 'push', event)
       }));
     return { ...(await publicState()), backup: result.backup, warnings: result.warnings };
   });
@@ -602,18 +662,18 @@ function registerHandlers() {
       url: String(options?.url || '').trim(),
       database,
       confirmation: String(options?.confirmation || ''),
-      onProgress: (event) => sendProgress('publish', event)
+      onProgress: (event) => sendProgress(options?.opId, 'publish', event)
     });
     refreshSites();
     return { ...(await publicState()), database: result.database, warnings: result.warnings };
   });
 
-  ipcMain.handle('site:restore', async (_event, siteId, backupId, confirmation) => {
+  ipcMain.handle('site:restore', async (_event, siteId, backupId, confirmation, opId) => {
     const site = requireSite(siteId);
     await guarded('restore', { ...siteDetail(site), backupId: String(backupId || '') },
       () => syncManager.restore(site, String(backupId || ''), {
         confirmation: String(confirmation || ''),
-        onProgress: (event) => sendProgress('restore', event)
+        onProgress: (event) => sendProgress(opId, 'restore', event)
       }));
     return publicState();
   });
@@ -640,12 +700,12 @@ function registerHandlers() {
 
   ipcMain.handle('site:wp-versions', async () => siteTools.listWordPressVersions());
 
-  ipcMain.handle('site:set-wp', async (_event, siteId, version) => {
+  ipcMain.handle('site:set-wp', async (_event, siteId, version, opId) => {
     const site = requireSite(siteId);
     const backup = syncManager.localBackupPath(site.id, 'local-before-wordpress-change');
     await siteTools.setWordPressVersion(site, String(version || ''), {
       backupPath: backup,
-      onProgress: (event) => sendProgress('wordpress', event)
+      onProgress: (event) => sendProgress(opId, 'wordpress', event)
     });
     syncManager.pruneLocalBackups(site.id);
     return publicState();
