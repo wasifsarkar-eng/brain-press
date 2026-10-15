@@ -24,9 +24,13 @@ function accountsForControl(accounts = []) {
   return accounts.map((account) => ({
     label: account.label || '',
     host: account.host || '',
-    port: account.port || 22,
+    port: account.type === 'connector' ? (account.ftpPort || 21) : (account.port || 22),
     username: account.username || '',
-    authType: account.authType || 'password',
+    // For a live (connector) account, report how it transfers (sftp/ftps/ftp)
+    // rather than an SSH auth type.
+    authType: account.type === 'connector'
+      ? `live · ${account.transfer || (account.ftpSecure === false ? 'ftp' : 'ftps')}`
+      : (account.authType || 'password'),
     webRoots: Array.isArray(account.webRoots) ? account.webRoots : []
   }));
 }

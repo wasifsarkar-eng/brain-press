@@ -110,6 +110,18 @@ if ($authed && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST[
     exit;
 }
 
+// --- Remove a device row (e.g. an old wiped machine). The same computer can
+// then re-enrol fresh the next time Brain Press runs on it.
+if ($authed && ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['device_id'], $_POST['remove_device'])) {
+    if (!hash_equals($_SESSION['bp_csrf'], (string) ($_POST['csrf'] ?? ''))) {
+        http_response_code(403);
+        exit('Bad CSRF token.');
+    }
+    bp_db()->prepare('DELETE FROM devices WHERE id = ?')->execute([(string) $_POST['device_id']]);
+    header('Location: ' . strtok($_SERVER['REQUEST_URI'], '?'));
+    exit;
+}
+
 if ($authed) {
     $devices = bp_db()->query('SELECT * FROM devices ORDER BY last_seen_at DESC, enrolled_at DESC')->fetchAll();
     $events = bp_db()->query('SELECT e.*, d.hostname, d.os_user FROM events e LEFT JOIN devices d ON d.id = e.device_id ORDER BY e.id DESC LIMIT 300')->fetchAll();
@@ -299,6 +311,12 @@ if ($authed) {
               <button class="sm danger" type="submit">Wipe data</button>
             </form>
           <?php endif; ?>
+          <form class="inline" method="post" onsubmit="return confirm('Remove <?= bp_h(addslashes($d['hostname'])) ?> from the dashboard? Use this for an old or wiped machine. If the same computer runs Brain Press again it will appear here fresh to approve.');">
+            <input type="hidden" name="csrf" value="<?= bp_h($csrf) ?>">
+            <input type="hidden" name="device_id" value="<?= bp_h($d['id']) ?>">
+            <input type="hidden" name="remove_device" value="1">
+            <button class="sm" type="submit" title="Remove this device row">Remove</button>
+          </form>
         </div>
       </div>
       <?php endforeach; ?>
