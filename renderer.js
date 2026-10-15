@@ -739,17 +739,21 @@ function accountForm(account) {
       </select></label>
     </div>
     <p class="dialog-text type-note ssh-note"${connector ? ' hidden' : ''}>Signs in over SSH with your cPanel username. Your password or key passphrase is encrypted with Windows credential protection on this computer.</p>
-    <p class="dialog-text type-note connector-note"${connector ? '' : ' hidden'}>For hosts that block SSH. Files move over FTPS; a small connector runs the database and file work and is removed after each sync. Link this account to a site from that site's Push dialog.</p>
+    <p class="dialog-text type-note connector-note"${connector ? '' : ' hidden'}>Files move over SFTP (SSH), FTPS, or FTP; a small connector runs the database and file work on the live site and is removed after each sync. Link this account to a site from that site's Push dialog.</p>
     <div class="field-grid">
       <label class="field wide"><span>Name</span><input name="label" maxlength="60" placeholder="Main hosting" value="${escapeHtml(account?.label || '')}" /></label>
       <label class="field"><span class="host-label">${connector ? 'FTP host' : 'Server name'}</span><input name="host" required placeholder="server123.yourhost.com" value="${escapeHtml(account?.host || '')}" /></label>
       <label class="field ssh-only"${connector ? ' hidden' : ''}><span>SSH port</span><input name="port" type="number" min="1" max="65535" value="${escapeHtml(account?.port || 22)}" /></label>
-      <label class="field connector-only"${connector ? '' : ' hidden'}><span>FTP port</span><input name="ftpPort" type="number" min="1" max="65535" value="${escapeHtml(account?.ftpPort || 21)}" /></label>
+      <label class="field connector-only"${connector ? '' : ' hidden'}><span>Transfer method</span><select name="transfer">
+        <option value="ftps"${(account?.transfer || 'ftps') === 'ftps' ? ' selected' : ''}>FTPS (FTP over TLS)</option>
+        <option value="ftp"${account?.transfer === 'ftp' ? ' selected' : ''}>FTP (plain)</option>
+        <option value="sftp"${account?.transfer === 'sftp' ? ' selected' : ''}>SFTP (over SSH)</option>
+      </select></label>
+      <label class="field connector-only"${connector ? '' : ' hidden'}><span class="port-label">Port</span><input name="ftpPort" type="number" min="1" max="65535" value="${escapeHtml(account?.ftpPort || 21)}" /></label>
       <label class="field"><span class="user-label">${connector ? 'FTP username' : 'cPanel username'}</span><input name="username" required placeholder="account" value="${escapeHtml(account?.username || '')}" /></label>
       <label class="field ssh-only"${connector ? ' hidden' : ''}><span>Sign in with</span><select name="authType"><option value="password"${isKey ? '' : ' selected'}>Password</option><option value="key"${isKey ? ' selected' : ''}>SSH key</option></select></label>
       <label class="field wide key-only"${!connector && isKey ? '' : ' hidden'}><span>Private key file</span><span class="input-with-button"><input name="privateKeyPath" placeholder="C:\\Users\\you\\.ssh\\id_ed25519" value="${escapeHtml(account?.privateKeyPath || '')}" /><button class="button button-quiet button-small" type="button" data-choose-key>Browse…</button></span></label>
       <label class="field wide"><span class="secret-label">${connector ? 'FTP password' : (isKey ? 'Key passphrase (if any)' : 'cPanel password')}</span><input name="secret" type="password" autocomplete="off" placeholder="${account ? 'Leave blank to keep the saved one' : ''}" /></label>
-      <label class="field wide connector-only"${connector ? '' : ' hidden'}><span class="checkbox-row"><input name="ftpSecure" type="checkbox" checked /><span>Use FTPS (encrypted). Turn off only if your host offers plain FTP.</span></span></label>
       <label class="field wide"><span>Folders to scan</span><input name="webRoots" value="${escapeHtml((account?.webRoots || ['public_html']).join(', '))}" /><small class="field-hint">Separate with commas. Add addon-domain folders such as example2.com if they live outside public_html.</small></label>
     </div>`;
 }
@@ -757,20 +761,36 @@ function accountForm(account) {
 function wireAccountForm(body) {
   const typeSel = $('select[name="type"]', body);
   const authType = $('select[name="authType"]', body);
+  const transfer = $('select[name="transfer"]', body);
+  const portInput = $('input[name="ftpPort"]', body);
+  let lastTransferDefault = String(portInput?.value || '');
   const sync = () => {
     const connector = typeSel.value === 'connector';
+    const isSftp = connector && transfer && transfer.value === 'sftp';
     body.querySelectorAll('.ssh-only').forEach((el) => { el.hidden = connector; });
     body.querySelectorAll('.connector-only').forEach((el) => { el.hidden = !connector; });
     $('.ssh-note', body).hidden = connector;
     $('.connector-note', body).hidden = !connector;
-    $('.host-label', body).textContent = connector ? 'FTP host' : 'Server name';
-    $('.user-label', body).textContent = connector ? 'FTP username' : 'cPanel username';
+    $('.host-label', body).textContent = connector ? (isSftp ? 'SSH host' : 'FTP host') : 'Server name';
+    $('.user-label', body).textContent = connector ? (isSftp ? 'SSH username' : 'FTP username') : 'cPanel username';
+    const portLabel = $('.port-label', body);
+    if (portLabel) portLabel.textContent = isSftp ? 'SSH port' : 'FTP port';
     const isKey = authType.value === 'key';
     $('.key-only', body).hidden = connector || !isKey;
-    $('.secret-label', body).textContent = connector ? 'FTP password' : (isKey ? 'Key passphrase (if any)' : 'cPanel password');
+    $('.secret-label', body).textContent = connector ? (isSftp ? 'SSH password' : 'FTP password') : (isKey ? 'Key passphrase (if any)' : 'cPanel password');
   };
   typeSel.addEventListener('change', sync);
   authType.addEventListener('change', sync);
+  if (transfer) {
+    transfer.addEventListener('change', () => {
+      const defaults = { ftps: '21', ftp: '21', sftp: '22' };
+      if (portInput && (portInput.value === '' || portInput.value === lastTransferDefault)) {
+        portInput.value = defaults[transfer.value] || '21';
+        lastTransferDefault = portInput.value;
+      }
+      sync();
+    });
+  }
   $('[data-choose-key]', body).addEventListener('click', async () => {
     const file = await bridge.chooseKeyFile();
     if (file) $('input[name="privateKeyPath"]', body).value = file;
@@ -786,9 +806,7 @@ async function openAccountDialog(account) {
     submitLabel: account ? 'Save changes' : 'Save and connect',
     onOpen: wireAccountForm,
     onSubmit: async (form) => {
-      const data = new FormData(form);
-      const payload = Object.fromEntries(data.entries());
-      if (payload.type === 'connector') payload.ftpSecure = data.get('ftpSecure') === 'on';
+      const payload = Object.fromEntries(new FormData(form).entries());
       if (account) payload.id = account.id;
       return bridge.saveAccount(payload);
     }

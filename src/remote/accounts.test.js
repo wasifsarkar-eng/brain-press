@@ -67,3 +67,15 @@ test('a live target needs a connector account, an in-root folder, and a valid UR
   assert.throws(() => buildLiveTarget({ account: connector, remotePath: 'public_html', liveUrl: '' }), /live site URL/);
   assert.throws(() => buildLiveTarget({ account: connector, remotePath: 'public_html', liveUrl: 'ftp://bad' }), /http/);
 });
+
+test('a connector account records its transfer method and matching default port', () => {
+  const ftps = buildAccount({ type: 'connector', host: 'h', username: 'u' });
+  assert.equal(ftps.transfer, 'ftps');
+  assert.equal(ftps.ftpPort, 21);
+  const sftp = buildAccount({ type: 'connector', host: 'h', username: 'u', transfer: 'sftp' });
+  assert.equal(sftp.transfer, 'sftp');
+  assert.equal(sftp.ftpPort, 22);
+  const plain = buildAccount({ type: 'connector', host: 'h', username: 'u', transfer: 'ftp' });
+  assert.equal(plain.transfer, 'ftp');
+  assert.equal(plain.ftpSecure, false);
+});

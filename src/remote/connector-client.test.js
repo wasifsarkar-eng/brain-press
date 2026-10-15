@@ -88,3 +88,11 @@ test('calling without a URL fails fast', async () => {
   const client = new ConnectorClient({ secret: SECRET });
   await assert.rejects(() => client.ping(), /No connector URL/);
 });
+
+test('the transfer kind resolves from the ftp config', () => {
+  assert.equal(new ConnectorClient({ ftp: { transfer: 'sftp' } }).transferKind(), 'sftp');
+  assert.equal(new ConnectorClient({ ftp: { transfer: 'ftp' } }).transferKind(), 'ftp');
+  assert.equal(new ConnectorClient({ ftp: { secure: false } }).transferKind(), 'ftp');
+  assert.equal(new ConnectorClient({ ftp: {} }).transferKind(), 'ftps');
+  assert.equal(new ConnectorClient({ ftp: { remoteDir: 'public_html/shop' } }).remotePath('bp/x.gz'), 'public_html/shop/bp/x.gz');
+});

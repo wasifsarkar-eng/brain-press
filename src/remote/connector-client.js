@@ -81,26 +81,14 @@ class ConnectorClient {
   backup(dir) { return this.call('backup', { dir }); }
   remove() { return this.call('remove'); }
 
-  // ---- FTPS file movement (basic-ftp, loaded only when needed)
+  // ---- File movement. The connector's folder is reached over FTPS, plain FTP,
+  // or SFTP (SSH) depending on the account; SFTP suits hosts with SSH, FTPS/FTP
+  // hosts without it. Libraries are loaded only when needed.
 
-  async withFtp(run) {
-    if (!this.ftp) throw new Error('No FTP settings are configured for this site.');
-    const { Client } = require('basic-ftp');
-    const client = new Client();
-    client.ftp.verbose = false;
-    try {
-      await client.access({
-        host: this.ftp.host,
-        port: this.ftp.port || 21,
-        user: this.ftp.user,
-        password: this.ftp.password,
-        secure: this.ftp.secure !== false // FTPS (explicit TLS) by default
-      });
-      if (this.ftp.remoteDir) await client.ensureDir(this.ftp.remoteDir);
-      return await run(client);
-    } finally {
-      client.close();
-    }
+  transferKind() {
+    const kind = (this.ftp?.transfer || '').toLowerCase();
+    if (['sftp', 'ftp', 'ftps'].includes(kind)) return kind;
+    return this.ftp?.secure === false ? 'ftp' : 'ftps';
   }
 
   // Uploads the connector and writes the secret next to wp-config.php.
@@ -108,22 +96,121 @@ class ConnectorClient {
     const tempSecret = path.join(os.tmpdir(), `bp-secret-${crypto.randomBytes(6).toString('hex')}`);
     fs.writeFileSync(tempSecret, this.secret, { mode: 0o600 });
     try {
-      await this.withFtp(async (client) => {
-        await client.uploadFrom(connectorSourcePath, CONNECTOR_BASENAME);
-        await client.uploadFrom(tempSecret, SECRET_BASENAME);
-      });
+      await this.putFiles([[connectorSourcePath, CONNECTOR_BASENAME], [tempSecret, SECRET_BASENAME]]);
     } finally {
       fs.rmSync(tempSecret, { force: true });
     }
   }
 
   uploadFile(localPath, remoteRelPath) {
-    return this.withFtp((client) => client.uploadFrom(localPath, remoteRelPath));
+    return this.putFiles([[localPath, remoteRelPath]]);
   }
 
   downloadFile(remoteRelPath, localPath) {
     fs.mkdirSync(path.dirname(localPath), { recursive: true });
-    return this.withFtp((client) => client.downloadTo(localPath, remoteRelPath));
+    return this.transferKind() === 'sftp'
+      ? this.sftpGet(remoteRelPath, localPath)
+      : this.ftpGet(remoteRelPath, localPath);
+  }
+
+  putFiles(pairs) {
+    return this.transferKind() === 'sftp' ? this.sftpPut(pairs) : this.ftpPut(pairs);
+  }
+
+  // ---- FTP / FTPS (basic-ftp)
+
+  async withFtp(run) {
+    if (!this.ftp) throw new Error('No FTP settings are configured for this site.');
+    const { Client } = require('basic-ftp');
+    const client = new Client(30000);
+    client.ftp.verbose = false;
+    try {
+      await client.access({
+        host: this.ftp.host,
+        port: this.ftp.port || 21,
+        user: this.ftp.user,
+        password: this.ftp.password,
+        secure: this.transferKind() === 'ftps',
+        // Shared hosts often present a self-signed FTPS certificate.
+        secureOptions: { rejectUnauthorized: false }
+      });
+      return await run(client);
+    } finally {
+      client.close();
+    }
+  }
+
+  async ftpPut(pairs) {
+    await this.withFtp(async (client) => {
+      for (const [local, rel] of pairs) {
+        const full = this.remotePath(rel);
+        const slash = full.lastIndexOf('/');
+        await client.cd('/');
+        if (slash > 0) await client.ensureDir(full.slice(0, slash));
+        await client.uploadFrom(local, full.slice(slash + 1));
+      }
+    });
+  }
+
+  ftpGet(remoteRel, localPath) {
+    return this.withFtp(async (client) => {
+      await client.cd('/');
+      await client.downloadTo(localPath, this.remotePath(remoteRel));
+    });
+  }
+
+  // ---- SFTP (ssh2)
+
+  remotePath(rel) {
+    const dir = (this.ftp?.remoteDir || '').replace(/^\/+|\/+$/g, '');
+    return `${dir ? dir + '/' : ''}${String(rel).replace(/^\/+/, '')}`;
+  }
+
+  withSftp(run) {
+    if (!this.ftp) throw new Error('No SFTP settings are configured for this site.');
+    const { Client } = require('ssh2');
+    return new Promise((resolve, reject) => {
+      const conn = new Client();
+      conn.on('ready', () => {
+        conn.sftp((err, sftp) => {
+          if (err) { conn.end(); return reject(err); }
+          Promise.resolve(run(sftp)).then((value) => { conn.end(); resolve(value); }, (error) => { conn.end(); reject(error); });
+        });
+      });
+      conn.on('error', reject);
+      conn.connect({
+        host: this.ftp.host,
+        port: this.ftp.port || 22,
+        username: this.ftp.user,
+        password: this.ftp.password,
+        readyTimeout: 20000
+      });
+    });
+  }
+
+  async sftpPut(pairs) {
+    await this.withSftp(async (sftp) => {
+      for (const [local, rel] of pairs) {
+        const full = this.remotePath(rel);
+        await sftpMkdirp(sftp, full.slice(0, full.lastIndexOf('/')));
+        await new Promise((resolve, reject) => sftp.fastPut(local, full, (err) => (err ? reject(err) : resolve())));
+      }
+    });
+  }
+
+  sftpGet(remoteRel, localPath) {
+    return this.withSftp((sftp) => new Promise((resolve, reject) => sftp.fastGet(this.remotePath(remoteRel), localPath, (err) => (err ? reject(err) : resolve()))));
+  }
+}
+
+// Creates each directory in a path, ignoring those that already exist.
+async function sftpMkdirp(sftp, dir) {
+  if (!dir) return;
+  const parts = dir.split('/').filter(Boolean);
+  let current = '';
+  for (const part of parts) {
+    current += (current ? '/' : '') + part;
+    await new Promise((resolve) => sftp.mkdir(current, () => resolve()));
   }
 }
 

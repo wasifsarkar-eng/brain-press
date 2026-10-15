@@ -71,7 +71,8 @@ function buildConnectorAccount(form, existingAccounts = []) {
   const label = String(form.label ?? '').trim();
   const host = cleanHost(form.host);
   const username = cleanUsername(form.username);
-  const ftpPort = validPort(form.ftpPort ?? form.port, 21);
+  const transfer = ['sftp', 'ftp', 'ftps'].includes(String(form.transfer)) ? String(form.transfer) : 'ftps';
+  const ftpPort = validPort(form.ftpPort ?? form.port, transfer === 'sftp' ? 22 : 21);
 
   const existing = existingAccounts.find((account) => account.id === form.id);
   const id = existing?.id || `acct-${crypto.randomBytes(6).toString('hex')}`;
@@ -81,8 +82,9 @@ function buildConnectorAccount(form, existingAccounts = []) {
     type: 'connector',
     label: label || `${username}@${host} (live)`,
     host,
+    transfer,                    // 'sftp' (SSH), 'ftps', or 'ftp'
     ftpPort,
-    ftpSecure: form.ftpSecure !== false,
+    ftpSecure: transfer !== 'ftp',
     username,
     webRoots: parseWebRoots(form.webRoots),
     credentialId,

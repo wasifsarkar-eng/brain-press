@@ -790,7 +790,15 @@ class SyncManager {
     return new ConnectorClient({
       url: `${liveUrl}/${CONNECTOR_BASENAME}`,
       secret,
-      ftp: { host: account.host, port: account.ftpPort, user: account.username, password, secure: account.ftpSecure !== false, remoteDir }
+      ftp: {
+        host: account.host,
+        port: account.ftpPort,
+        user: account.username,
+        password,
+        transfer: account.transfer || (account.ftpSecure === false ? 'ftp' : 'ftps'),
+        secure: account.ftpSecure !== false,
+        remoteDir
+      }
     });
   }
 
