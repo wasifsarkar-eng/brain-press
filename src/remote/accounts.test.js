@@ -59,9 +59,15 @@ test('a live target links a site to a connector account, folder, and URL', () =>
   });
 });
 
-test('a live target needs a connector account, an in-root folder, and a valid URL', () => {
-  const ssh = buildAccount({ host: 'dev.com', username: 'd' });
-  assert.throws(() => buildLiveTarget({ account: ssh, remotePath: 'public_html', liveUrl: 'https://x.com' }), /connector/);
+test('a live target can be an SSH account too, tagged with its transport', () => {
+  const ssh = buildAccount({ host: 'dev.com', username: 'd', webRoots: 'public_html' });
+  const link = buildLiveTarget({ account: ssh, remotePath: 'public_html/shop', liveUrl: 'https://shop.com' });
+  assert.equal(link.transport, 'ssh');
+  assert.equal(link.path, 'public_html/shop');
+  assert.equal(link.url, 'https://shop.com');
+});
+
+test('a live target needs an in-root folder and a valid URL', () => {
   const connector = buildAccount({ type: 'connector', host: 'ftp.c.com', username: 'u', webRoots: 'public_html' });
   assert.throws(() => buildLiveTarget({ account: connector, remotePath: 'mail/x', liveUrl: 'https://x.com' }), /outside the folders/);
   assert.throws(() => buildLiveTarget({ account: connector, remotePath: 'public_html', liveUrl: '' }), /live site URL/);

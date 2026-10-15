@@ -937,9 +937,9 @@ async function openPullDialog(accountId, remotePath) {
 // ---------- push, refresh, restore
 // Links a site to a live (no-SSH, connector) target.
 async function openLiveTargetDialog(site) {
-  const connectors = (state.accounts || []).filter((account) => account.type === 'connector');
-  if (!connectors.length) {
-    alertDialog('Add a live account first', 'Add a cPanel account of type "Live site — no SSH" under cPanel accounts, then link it here.', 'Live target');
+  const accounts = state.accounts || [];
+  if (!accounts.length) {
+    alertDialog('Add an account first', 'Add a cPanel account (SSH, or a "Live site — no SSH" one) under cPanel accounts, then link it here.', 'Live target');
     return null;
   }
   const current = site.liveTarget;
@@ -948,9 +948,9 @@ async function openLiveTargetDialog(site) {
     title: `Live target for ${site.name}`,
     submitLabel: 'Save live target',
     body: `
-      <p class="dialog-text">The no-SSH live copy of this site: which live account, its folder on that server, and the live URL.</p>
+      <p class="dialog-text">The live copy of this site: which account (an SSH server or a no-SSH live one), its folder on that server, and the live URL.</p>
       <div class="field-grid">
-        <label class="field wide"><span>Live account</span><select name="accountId">${connectors.map((account) => `<option value="${escapeHtml(account.id)}"${current?.accountId === account.id ? ' selected' : ''}>${escapeHtml(account.label)}</option>`).join('')}</select></label>
+        <label class="field wide"><span>Live account</span><select name="accountId">${accounts.map((account) => `<option value="${escapeHtml(account.id)}"${current?.accountId === account.id ? ' selected' : ''}>${escapeHtml(account.label)} · ${account.type === 'connector' ? 'no-SSH' : 'SSH'}</option>`).join('')}</select></label>
         <label class="field wide"><span>Folder on the live server</span><input name="remotePath" required placeholder="public_html/clientsite" value="${escapeHtml(current?.path || '')}" /></label>
         <label class="field wide"><span>Live site URL</span><input name="liveUrl" required placeholder="https://clientsite.com" value="${escapeHtml(current?.url || '')}" /></label>
       </div>`,
@@ -969,7 +969,7 @@ function pushScopeList(site) {
 async function openPushDialog(site) {
   let preview;
   let devReady = false;
-  const canLive = Boolean(site.liveTarget) || (state.accounts || []).some((account) => account.type === 'connector');
+  const canLive = Boolean(site.liveTarget) || (state.accounts || []).length > 0;
 
   const targetToggle = () => canLive ? `
     <div class="field-grid"><label class="field wide"><span>Push to</span><select name="target" id="push-target">
@@ -1004,7 +1004,7 @@ async function openPushDialog(site) {
   const renderLive = () => {
     if (!site.liveTarget) {
       setDialogBody(`${targetToggle()}
-        <div class="panel-status"><p>This site has no live target yet. Link one, then push to it over FTPS without SSH.</p>
+        <div class="panel-status"><p>This site has no live target yet. Link one, then push to it (over SSH, or no-SSH over FTPS/SFTP).</p>
         <button class="button button-primary" type="button" data-link-live>Set up a live target…</button></div>`);
       wireTarget();
       $('[data-link-live]', $('#action-body'))?.addEventListener('click', async () => {
@@ -1016,7 +1016,7 @@ async function openPushDialog(site) {
     }
     const confirmWord = site.liveTarget.path.split('/').pop();
     setDialogBody(`${targetToggle()}
-      <p class="dialog-text">From <strong>${escapeHtml(siteUrl(site))}</strong> to the live site <strong>${escapeHtml(site.liveTarget.url)}</strong> (${escapeHtml(site.liveTarget.username)}@${escapeHtml(site.liveTarget.host)} · ${escapeHtml(site.liveTarget.path)}), over FTPS without SSH. The live site is backed up first.</p>
+      <p class="dialog-text">From <strong>${escapeHtml(siteUrl(site))}</strong> to the live site <strong>${escapeHtml(site.liveTarget.url)}</strong> (${escapeHtml(site.liveTarget.username)}@${escapeHtml(site.liveTarget.host)} · ${escapeHtml(site.liveTarget.path)}). The live site is backed up first.</p>
       <div class="drift-box"><strong>Live push</strong><ul><li>Brain Press cannot preview the live database from here.</li></ul>
         <label class="checkbox-row"><input name="acknowledgeDrift" type="checkbox" /><span><strong>Overwrite live database changes</strong><small>Needed only when pushing the database. Leave the database unticked to push files only.</small></span></label></div>
       ${pushScopeList(site)}

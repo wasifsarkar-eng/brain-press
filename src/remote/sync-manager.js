@@ -193,13 +193,11 @@ class SyncManager {
     return account;
   }
 
-  // Links a site to a live (no-SSH, connector) target, so a push can go to the
-  // live server as well as the dev server it was pulled from.
+  // Links a site to a live target, so a push can go to the live server as well
+  // as the dev server it was pulled from. The live account may be a connector
+  // (no-SSH) account or a normal SSH account.
   setLiveTarget(site, { accountId, remotePath, liveUrl } = {}) {
     const account = this.account(accountId);
-    if (accountType(account) !== 'connector') {
-      throw new Error('Pick a connector (no-SSH) account as the live target.');
-    }
     const liveTarget = buildLiveTarget({ account, remotePath, liveUrl });
     this.siteManager.updateConfig(site, (stored) => { stored.liveTarget = liveTarget; });
     return liveTarget;
@@ -209,14 +207,16 @@ class SyncManager {
     this.siteManager.updateConfig(site, (stored) => { delete stored.liveTarget; });
   }
 
-  // The account and link for a chosen push target: 'live' (connector) or the
-  // default 'dev' (the SSH server the site was pulled from).
+  // The account and link for a chosen push target: 'live' (over the connector or
+  // over SSH, per the live account) or the default 'dev' (the SSH server the
+  // site was pulled from).
   targetForSite(site, which = 'dev') {
     if (which === 'live') {
       if (!site.liveTarget) throw new Error(`${site.name} has no live target yet. Link one first.`);
       const account = findAccountForLink(this.getAccounts(), site.liveTarget);
       if (!account) throw new Error(`Add the live account ${site.liveTarget.username}@${site.liveTarget.host} again to sync ${site.name}.`);
-      return { transport: 'connector', account, link: site.liveTarget };
+      const transport = accountType(account) === 'connector' ? 'connector' : 'ssh';
+      return { transport, account, link: site.liveTarget };
     }
     return { transport: 'ssh', account: this.accountForSite(site), link: site.remote };
   }
@@ -664,23 +664,35 @@ class SyncManager {
   }
 
   async push(site, { scopes = {}, confirmation, acknowledgeDrift = false, target = 'dev', onProgress = () => {} } = {}) {
-    if (target === 'live') {
+    const resolved = this.targetForSite(site, target);
+    if (resolved.transport === 'connector') {
       return this.pushToLive(site, { scopes, confirmation, acknowledgeDrift, onProgress });
     }
-    const account = this.accountForSite(site);
+    // Both the dev server and an SSH live target push the same way; they differ
+    // only in which account/folder they go to and where the history is kept.
+    return this.sshPush(site, {
+      account: resolved.account,
+      link: resolved.link,
+      configKey: target === 'live' ? 'liveTarget' : 'remote',
+      scopes, confirmation, acknowledgeDrift, onProgress
+    });
+  }
+
+  async sshPush(site, { account, link, configKey, scopes = {}, confirmation, acknowledgeDrift = false, onProgress = () => {} }) {
     const selected = Object.fromEntries(PUSH_SCOPES.map((scope) => [scope, Boolean(scopes[scope])]));
     if (!Object.values(selected).some(Boolean)) throw new Error('Choose at least one part of the site to push.');
-    if (String(confirmation || '').trim() !== this.confirmationText(site)) {
-      throw new Error(`Type ${this.confirmationText(site)} to confirm the push.`);
+    const confirmText = link.path.split('/').pop();
+    if (String(confirmation || '').trim() !== confirmText) {
+      throw new Error(`Type ${confirmText} to confirm the push.`);
     }
     const progress = (message, bytes) => onProgress({ phase: 'push', message, bytes });
     return this.lockSite(site.id, () => this.pool.run(account, async (session) => {
       progress('Checking the server for changes since your last sync', null);
-      const inspection = await this.inspectInternal(account, site.remote.path, session);
+      const inspection = await this.inspectInternal(account, link.path, session);
       if (inspection.config.tablePrefix !== site.database.tablePrefix) {
         throw new Error(`The server uses table prefix ${inspection.config.tablePrefix}, but this local copy uses ${site.database.tablePrefix}. Nothing was pushed.`);
       }
-      const drift = describeDrift(site.remote.baseline, inspection.stats);
+      const drift = describeDrift(link.baseline, inspection.stats);
       if (selected.database && drift.length && !acknowledgeDrift) {
         throw new Error(`The live database changed since your last sync, and pushing the database would overwrite it:\n${drift.join('\n')}`);
       }
@@ -704,7 +716,7 @@ class SyncManager {
         if (selected.database) {
           progress('Preparing the database for the server', null);
           const databaseFile = path.join(transfer, 'database.sql.gz');
-          await this.buildDatabaseFile(site, buildUrlRewrite({ from: localSiteUrl(site), to: site.remote.url }), databaseFile, {
+          await this.buildDatabaseFile(site, buildUrlRewrite({ from: localSiteUrl(site), to: link.url }), databaseFile, {
             prefix: inspection.config.tablePrefix,
             serverTables: inspection.stats.tableNames
           });
@@ -715,13 +727,13 @@ class SyncManager {
         }
         if (!filesRemote && !databaseRemote) throw new Error('Nothing in the selected parts exists locally, so there is nothing to push.');
 
-        const key = remoteProjectKey(site.remote.path);
+        const key = remoteProjectKey(link.path);
         const backupDir = `${REMOTE_ROOT}/backups/${key}/${operation}`;
         progress('Backing up the server, then applying your changes', null);
         let applied;
         try {
           applied = Object.fromEntries(tabbedRows((await session.runScript(scripts.applyScript({
-            sitePath: site.remote.path,
+            sitePath: link.path,
             backupDir,
             paths,
             filesArchive: filesRemote,
@@ -734,7 +746,7 @@ class SyncManager {
           // Exit codes 76 and 77 come after the server backup was taken, so the
           // history gets an entry whose Restore button puts the server back.
           if (error instanceof RemoteCommandError && [76, 77].includes(error.code)) {
-            this.recordFailedPush(site, { operation, scopes: PUSH_SCOPES.filter((scope) => selected[scope]), account });
+            this.recordFailedPush(site, { operation, scopes: PUSH_SCOPES.filter((scope) => selected[scope]), account, configKey });
           }
           throw error;
         }
@@ -748,16 +760,18 @@ class SyncManager {
         }
         const after = parseStats((await session.runScript(scripts.databaseInfoScript(inspection.config, inspection.config.tablePrefix))).stdout);
         const warnings = [...inspection.warnings];
-        if (selected.database && applied.SITEURL && comparableUrl(applied.SITEURL) !== comparableUrl(site.remote.url)) {
-          warnings.push(`After the push the server reports its URL as ${applied.SITEURL}, not ${site.remote.url}.`);
+        if (selected.database && applied.SITEURL && comparableUrl(applied.SITEURL) !== comparableUrl(link.url)) {
+          warnings.push(`After the push the server reports its URL as ${applied.SITEURL}, not ${link.url}.`);
         }
         const at = new Date().toISOString();
         const parts = PUSH_SCOPES.filter((scope) => selected[scope]);
+        const label = account.label;
         const updated = this.siteManager.updateConfig(site, (config) => {
-          config.remote.baseline = baselineFrom(after);
-          config.remote.lastPushedAt = at;
-          if (selected.core) config.remote.wordpressVersion = config.wordpressVersion;
-          config.remote.history = [{
+          const record = config[configKey] || (config[configKey] = {});
+          record.baseline = baselineFrom(after);
+          record.lastPushedAt = at;
+          if (selected.core) record.wordpressVersion = config.wordpressVersion;
+          record.history = [{
             id: operation,
             type: 'push',
             at,
@@ -765,8 +779,8 @@ class SyncManager {
             remoteBackup: operation,
             backupRoot: REMOTE_ROOT,
             localBackup: localCopy ? path.basename(localCopy) : null,
-            message: `Pushed ${parts.join(', ')} to ${account.label}`
-          }, ...(config.remote.history || [])].slice(0, HISTORY_LIMIT);
+            message: `Pushed ${parts.join(', ')} to ${label}`
+          }, ...(record.history || [])].slice(0, HISTORY_LIMIT);
         });
         progress('Push complete', null);
         return { site: updated, backup: operation, warnings };
@@ -1101,10 +1115,11 @@ class SyncManager {
     }));
   }
 
-  recordFailedPush(site, { operation, scopes, account }) {
+  recordFailedPush(site, { operation, scopes, account, configKey = 'remote' }) {
     try {
       this.siteManager.updateConfig(site, (config) => {
-        config.remote.history = [{
+        const record = config[configKey] || (config[configKey] = {});
+        record.history = [{
           id: operation,
           type: 'failed',
           at: new Date().toISOString(),
@@ -1112,7 +1127,7 @@ class SyncManager {
           remoteBackup: operation,
           backupRoot: REMOTE_ROOT,
           message: `Push of ${scopes.join(', ')} to ${account.label} failed part-way. Restore puts the server back as it was before.`
-        }, ...(config.remote.history || [])].slice(0, HISTORY_LIMIT);
+        }, ...(record.history || [])].slice(0, HISTORY_LIMIT);
       });
     } catch (error) {
       this.logger?.warn('push-failure-not-recorded', { site: site.id, detail: error.message });

@@ -122,9 +122,10 @@ function assertPathInAccount(account, remotePath) {
 // the folder on that server, and the live URL. The site keeps host and username
 // too, so it re-links after the workspace moves to another computer.
 function buildLiveTarget({ account, remotePath, liveUrl }) {
-  if (accountType(account) !== 'connector') {
-    throw new Error('A live target must be a connector (no-SSH) account.');
+  if (!account) {
+    throw new Error('Pick an account for the live target.');
   }
+  const transport = accountType(account) === 'connector' ? 'connector' : 'ssh';
   const normalizedPath = assertPathInAccount(account, remotePath);
   // The live URL is required: it is also how the app reaches the connector
   // (over HTTPS) once it is uploaded into this folder.
@@ -139,7 +140,7 @@ function buildLiveTarget({ account, remotePath, liveUrl }) {
   if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('The live site URL must start with http:// or https://.');
   const url = `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}`;
   return {
-    transport: 'connector',
+    transport,
     accountId: account.id,
     host: account.host,
     username: account.username,

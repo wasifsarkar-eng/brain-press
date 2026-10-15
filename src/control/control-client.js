@@ -19,7 +19,9 @@ const DEVICE_SECRET_KEY = 'control-device-secret';
 // A cPanel action needs an approval the server confirmed this recently, so a
 // blocked machine cannot keep working simply by staying offline.
 const APPROVAL_FRESH_MS = 15 * 60 * 1000;
-const HEARTBEAT_MS = 5 * 60 * 1000;
+// Heartbeat often, so an idle computer picks up an approve/block/wipe within a
+// minute; an active one re-checks on its very next cPanel action anyway.
+const HEARTBEAT_MS = 60 * 1000;
 const REQUEST_TIMEOUT_MS = 15000;
 const MAX_QUEUED_EVENTS = 5000;
 
@@ -241,13 +243,13 @@ class ControlClient {
   // cannot pull, push, restore, delete, or log in as admin.
   async requireApproval(action) {
     if (!this.enabled) return;
-    const stale = this.now() - this.approvalCheckedAt > APPROVAL_FRESH_MS;
-    if (this.approval !== 'approved' || stale) {
-      try {
-        await this.heartbeat();
-      } catch {
-        // handled below by the approval check
-      }
+    // Always re-check with the dashboard before a cPanel action, so an approve
+    // or block the owner just made takes effect on the very next action instead
+    // of waiting for the next scheduled heartbeat.
+    try {
+      await this.heartbeat();
+    } catch {
+      // handled below by the approval check and the freshness window
     }
     if (this.approval === 'blocked') {
       throw new Error('This computer has been blocked by your company. Contact the Brain Press administrator.');
