@@ -195,3 +195,43 @@ test('events survive when the dashboard is unreachable', async () => {
   assert.ok(delivered.some((event) => event.action === 'restore'));
   assert.equal(client.readQueue().length, 0, 'queue drains once back online');
 });
+
+test('the last confirmed approval survives a restart', async () => {
+  const { client, dir } = makeClient();
+  await client.enroll();
+  assert.equal(client.snapshot().approval, 'approved');
+  // A fresh client on the same state file, with the dashboard unreachable.
+  const offline = new ControlClient({
+    config: { url: 'https://dash.example.com', enrollmentKey: 'k' },
+    statePath: path.join(dir, 'control.json'),
+    credentialStore: memoryCredentialStore(),
+    device: { info: () => ({}) },
+    fetchImpl: async () => { throw Object.assign(new Error('fetch failed'), { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }); },
+    now: () => 1_000_000 + 60_000
+  });
+  offline.loadIdentity();
+  assert.equal(offline.snapshot().approval, 'approved');
+  await offline.requireApproval('pull'); // within the grace window, still allowed
+});
+
+test('an unreachable dashboard is reported as such, not as "waiting for approval"', async () => {
+  const client = new ControlClient({
+    config: { url: 'https://dash.example.com', enrollmentKey: 'k' },
+    statePath: path.join(tempDir(), 'control.json'),
+    credentialStore: memoryCredentialStore(),
+    device: { info: () => ({}) },
+    fetchImpl: async () => { throw Object.assign(new Error('fetch failed'), { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }); }
+  });
+  client.saveIdentity({ deviceId: 'dev-9', enrolledAt: 'x' });
+  await assert.rejects(() => client.requireApproval('pull'), /can't reach your company dashboard/);
+  assert.match(client.snapshot().error, /dash\.example\.com.*not responding/);
+});
+
+test('heartbeats back off while the dashboard is down', () => {
+  const { client } = makeClient();
+  assert.equal(client.nextHeartbeatDelay(), 60 * 1000);
+  client.failures = 1;
+  assert.equal(client.nextHeartbeatDelay(), 2 * 60 * 1000);
+  client.failures = 9;
+  assert.equal(client.nextHeartbeatDelay(), 10 * 60 * 1000);
+});

@@ -51,8 +51,24 @@ function loadControlConfig(appPath, env = process.env) {
   }
   return {
     url: normalizeControlUrl(env.BRAINPRESS_CONTROL_URL ?? file.url ?? ''),
-    enrollmentKey: String(env.BRAINPRESS_CONTROL_KEY ?? file.enrollmentKey ?? '')
+    enrollmentKey: String(env.BRAINPRESS_CONTROL_KEY ?? file.enrollmentKey ?? ''),
+    // How long an approved computer may keep working while the dashboard is
+    // unreachable (default 15 minutes). Longer is more forgiving of outages;
+    // shorter makes a block harder to dodge by going offline.
+    offlineGraceMinutes: Number(file.offlineGraceMinutes) > 0 ? Number(file.offlineGraceMinutes) : undefined
   };
+}
+
+// Turns a low-level network failure into something an employee can act on.
+function describeNetworkError(error, url) {
+  let host = '';
+  try { host = new URL(url).host; } catch {}
+  const code = error?.cause?.code || error?.code || '';
+  if (error?.status) return error.message;
+  if (/TIMEOUT|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET/i.test(code) || /fetch failed|aborted/i.test(error?.message || '')) {
+    return `The company dashboard (${host || 'server'}) is not responding (${code || 'no connection'}). The website may be down, or its host may be blocking this network.`;
+  }
+  return error?.message || 'Unknown network error.';
 }
 
 function hmac(secret, body) {
@@ -71,10 +87,12 @@ class ControlClient {
     this.now = now;
     this.logger = logger;
 
-    this.local = null;          // { deviceId, enrolledAt }
+    this.local = null;          // { deviceId, enrolledAt, approval?, approvalCheckedAt? }
     this.approval = 'unknown';  // 'approved' | 'blocked' | 'pending' | 'unknown'
     this.approvalCheckedAt = 0;
     this.lastError = null;
+    this.failures = 0;          // consecutive failed requests, for backoff
+    this.graceMs = Number(config?.offlineGraceMinutes) > 0 ? Number(config.offlineGraceMinutes) * 60 * 1000 : APPROVAL_FRESH_MS;
     this.heartbeatTimer = null;
     this.flushing = null;
     // A remote command the dashboard can set for this device, e.g. 'wipe'.
@@ -126,7 +144,15 @@ class ControlClient {
     if (this.local) return this.local;
     try {
       const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8'));
-      if (parsed && typeof parsed.deviceId === 'string') this.local = parsed;
+      if (parsed && typeof parsed.deviceId === 'string') {
+        this.local = parsed;
+        // The last decision the dashboard confirmed survives a restart, so a
+        // short dashboard outage does not stop an approved computer at once.
+        if (this.approval === 'unknown' && ['approved', 'blocked', 'pending'].includes(parsed.approval)) {
+          this.approval = parsed.approval;
+          this.approvalCheckedAt = Number(parsed.approvalCheckedAt) || 0;
+        }
+      }
     } catch {
       // No identity yet; enrollment creates one.
     }
@@ -209,6 +235,12 @@ class ControlClient {
       this.approval = approval;
       this.approvalCheckedAt = this.now();
       this.lastError = null;
+      this.failures = 0;
+      if (this.local && (this.local.approval !== approval || this.now() - (this.local.approvalCheckedAt || 0) > 60 * 1000)) {
+        try {
+          this.saveIdentity({ ...this.local, approval, approvalCheckedAt: this.approvalCheckedAt });
+        } catch { /* remembering is best-effort */ }
+      }
     }
     return this.approval;
   }
@@ -219,22 +251,35 @@ class ControlClient {
       const data = await this.request('heartbeat', { device: info, at: new Date(this.now()).toISOString() });
       this.handleResponse(data);
     } catch (error) {
-      this.lastError = error.message;
-      this.logger.warn?.('control-heartbeat-failed', { message: error.message });
+      this.failures += 1;
+      this.lastError = describeNetworkError(error, this.url);
+      this.logger.warn?.('control-heartbeat-failed', { message: this.lastError });
     }
+  }
+
+  // After failures, wait longer between heartbeats (1, 2, 4 … up to 10 min) so
+  // an unreachable dashboard is not hammered — hosts' firewalls block IPs that
+  // keep retrying.
+  nextHeartbeatDelay() {
+    if (!this.failures) return HEARTBEAT_MS;
+    return Math.min(HEARTBEAT_MS * 2 ** Math.min(this.failures, 4), 10 * 60 * 1000);
   }
 
   startHeartbeat() {
     if (!this.enabled || this.heartbeatTimer) return;
-    this.heartbeatTimer = setInterval(() => {
-      this.heartbeat().catch(() => {});
-      this.flush().catch(() => {});
-    }, HEARTBEAT_MS);
-    this.heartbeatTimer.unref?.();
+    const tick = () => {
+      this.heartbeatTimer = setTimeout(async () => {
+        await this.heartbeat().catch(() => {});
+        if (!this.failures) await this.flush().catch(() => {});
+        if (this.heartbeatTimer) tick();
+      }, this.nextHeartbeatDelay());
+      this.heartbeatTimer.unref?.();
+    };
+    tick();
   }
 
   stop() {
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.heartbeatTimer) clearTimeout(this.heartbeatTimer);
     this.heartbeatTimer = null;
   }
 
@@ -251,14 +296,18 @@ class ControlClient {
     } catch {
       // handled below by the approval check and the freshness window
     }
+    const unreachable = this.failures > 0;
     if (this.approval === 'blocked') {
       throw new Error('This computer has been blocked by your company. Contact the Brain Press administrator.');
+    }
+    if (this.approval === 'unknown' && unreachable) {
+      throw new Error(`Brain Press can't reach your company dashboard, so cPanel actions are paused until it is reachable again. ${this.lastError || ''}`.trim());
     }
     if (this.approval === 'pending' || this.approval === 'unknown') {
       throw new Error('This computer is waiting for approval from your company before it can use cPanel accounts.');
     }
-    if (this.now() - this.approvalCheckedAt > APPROVAL_FRESH_MS) {
-      throw new Error('Brain Press could not confirm this computer with your company. Check your internet connection and try again.');
+    if (this.now() - this.approvalCheckedAt > this.graceMs) {
+      throw new Error(`Brain Press could not confirm this computer with your company dashboard recently, so cPanel actions are paused. ${this.lastError || 'Check your internet connection and try again.'}`.trim());
     }
     // The caller records the action (with its outcome) via logEvent; gating and
     // logging are kept separate so a failed action is still logged as a failure.
