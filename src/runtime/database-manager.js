@@ -11,6 +11,10 @@ const { startProcess, stopProcess, waitForExit } = require('./process-runner');
 
 const execFileAsync = promisify(require('node:child_process').execFile);
 
+// How long a confirmed "server is answering" result is reused before it is
+// checked again with a real query.
+const STATUS_CACHE_MS = 10_000;
+
 function siteDatabaseInfo(siteId, siteName) {
   const cleanName = String(siteName).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 35);
   if (!cleanName) throw new Error('A valid site name is required for its database.');
@@ -49,6 +53,7 @@ class DatabaseManager {
     this.server = null;
     this.starting = null;
     this.initialized = false;
+    this.statusCache = null;
     this.tools = this.resolveTools();
   }
 
@@ -337,12 +342,24 @@ class DatabaseManager {
     });
   }
 
+  // Confirming the server answers costs a client process, and the app asks for
+  // status after every action, so a recent answer for the same server is reused.
   async getStatus() {
-    if (!this.server || this.server.exitCode !== null) return { running: false, port: this.port, initialized: this.initialized };
+    if (!this.server || this.server.exitCode !== null) {
+      this.statusCache = null;
+      return { running: false, port: this.port, initialized: this.initialized };
+    }
+    const cached = this.statusCache;
+    if (cached && cached.pid === this.server.pid && Date.now() - cached.at < STATUS_CACHE_MS) {
+      return cached.status;
+    }
     try {
       const version = await this.executeSql('SELECT VERSION();');
-      return { running: true, port: this.port, version, pid: this.server.pid, initialized: this.initialized };
+      const status = { running: true, port: this.port, version, pid: this.server.pid, initialized: this.initialized };
+      this.statusCache = { pid: this.server.pid, at: Date.now(), status };
+      return status;
     } catch {
+      this.statusCache = null;
       return { running: false, port: this.port, initialized: this.initialized, error: 'MariaDB process is running but not accepting authenticated connections.' };
     }
   }

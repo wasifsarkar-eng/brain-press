@@ -23,6 +23,12 @@ const APPROVAL_FRESH_MS = 15 * 60 * 1000;
 // minute; an active one re-checks on its very next cPanel action anyway.
 const HEARTBEAT_MS = 60 * 1000;
 const REQUEST_TIMEOUT_MS = 15000;
+// A heartbeat runs before every cPanel action, so it gives up quickly: an
+// unreachable dashboard must not make each action sit and wait.
+const HEARTBEAT_TIMEOUT_MS = 5000;
+// A confirmation this recent is reused instead of asking again, so a burst of
+// actions costs one round trip rather than one each.
+const RECHECK_AFTER_MS = 5000;
 const MAX_QUEUED_EVENTS = 5000;
 
 function normalizeControlUrl(rawUrl) {
@@ -176,11 +182,11 @@ class ControlClient {
     return store.getOrCreate(DEVICE_SECRET_KEY, () => crypto.randomBytes(32).toString('hex'));
   }
 
-  async request(endpoint, payload) {
+  async request(endpoint, payload, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
     const body = JSON.stringify(payload);
     const signature = this.local ? hmac(this.deviceSecret(), body) : '';
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await this.fetchImpl(`${this.url}/${endpoint}`, {
         method: 'POST',
@@ -248,7 +254,11 @@ class ControlClient {
   async heartbeat(info = this.device.info()) {
     if (!this.enabled || !this.loadIdentity()) return;
     try {
-      const data = await this.request('heartbeat', { device: info, at: new Date(this.now()).toISOString() });
+      const data = await this.request(
+        'heartbeat',
+        { device: info, at: new Date(this.now()).toISOString() },
+        { timeoutMs: HEARTBEAT_TIMEOUT_MS }
+      );
       this.handleResponse(data);
     } catch (error) {
       this.failures += 1;
@@ -288,13 +298,16 @@ class ControlClient {
   // cannot pull, push, restore, delete, or log in as admin.
   async requireApproval(action) {
     if (!this.enabled) return;
-    // Always re-check with the dashboard before a cPanel action, so an approve
-    // or block the owner just made takes effect on the very next action instead
-    // of waiting for the next scheduled heartbeat.
-    try {
-      await this.heartbeat();
-    } catch {
-      // handled below by the approval check and the freshness window
+    // Re-check with the dashboard before a cPanel action, so an approve or block
+    // the owner just made takes effect on the next action rather than waiting
+    // for the scheduled heartbeat. A confirmation from the last few seconds is
+    // reused, so a run of actions does not pay for a round trip each time.
+    if (this.now() - this.approvalCheckedAt > RECHECK_AFTER_MS) {
+      try {
+        await this.heartbeat();
+      } catch {
+        // handled below by the approval check and the freshness window
+      }
     }
     const unreachable = this.failures > 0;
     if (this.approval === 'blocked') {

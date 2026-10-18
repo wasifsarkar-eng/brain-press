@@ -235,3 +235,32 @@ test('heartbeats back off while the dashboard is down', () => {
   client.failures = 9;
   assert.equal(client.nextHeartbeatDelay(), 10 * 60 * 1000);
 });
+
+test('a run of actions reuses one recent confirmation instead of asking each time', async () => {
+  let clock = 1_000_000;
+  const { fetchImpl, calls } = fakeFetch(() => ({ data: { deviceId: 'dev-1', approval: 'approved' } }));
+  const { client } = makeClient({ fetch: { fetchImpl, calls }, now: () => clock });
+  await client.enroll();
+  const afterEnroll = calls.length;
+
+  await client.requireApproval('pull');
+  await client.requireApproval('push');
+  assert.equal(calls.length, afterEnroll, 'no extra round trip while the confirmation is fresh');
+
+  clock += 6000; // past the re-check window
+  await client.requireApproval('push');
+  assert.equal(calls.length, afterEnroll + 1, 'checked again once it is no longer fresh');
+});
+
+test('a block still lands on the next action once the confirmation is stale', async () => {
+  let clock = 1_000_000;
+  let approval = 'approved';
+  const { fetchImpl, calls } = fakeFetch(() => ({ data: { deviceId: 'dev-1', approval } }));
+  const { client } = makeClient({ fetch: { fetchImpl, calls }, now: () => clock });
+  await client.enroll();
+  await client.requireApproval('pull');
+
+  approval = 'blocked';
+  clock += 6000;
+  await assert.rejects(() => client.requireApproval('push'), /blocked/i);
+});
