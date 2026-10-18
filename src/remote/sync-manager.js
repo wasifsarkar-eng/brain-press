@@ -700,10 +700,27 @@ class SyncManager {
       const transfer = this.transferDirectory();
       const operation = stamp();
       const remoteUploads = [];
+      let databaseBuild = null;
       try {
         const paths = selected.themes || selected.plugins || selected.uploads || selected.core ? this.pushPaths(site, selected) : [];
         let filesRemote = null;
         let databaseRemote = null;
+        const databaseFile = path.join(transfer, 'database.sql.gz');
+
+        // The database export (WP-CLI and the local server) and the file archive
+        // (tar) use different tools and separate files, so the export runs while
+        // the files are packed and uploaded instead of waiting its turn.
+        if (selected.database) {
+          progress('Preparing the database for the server', null);
+          databaseBuild = this.buildDatabaseFile(site, buildUrlRewrite({ from: localSiteUrl(site), to: link.url }), databaseFile, {
+            prefix: inspection.config.tablePrefix,
+            serverTables: inspection.stats.tableNames
+          });
+          // Awaited below; this keeps an early failure from being reported as an
+          // unhandled rejection while the files are still being packed.
+          databaseBuild.catch(() => {});
+        }
+
         if (paths.length) {
           progress('Packing local files', null);
           const archive = path.join(transfer, 'files.tar.gz');
@@ -713,13 +730,8 @@ class SyncManager {
           progress('Uploading files', 0);
           await this.uploadVerified(session, archive, filesRemote, progress, 'Uploading files');
         }
-        if (selected.database) {
-          progress('Preparing the database for the server', null);
-          const databaseFile = path.join(transfer, 'database.sql.gz');
-          await this.buildDatabaseFile(site, buildUrlRewrite({ from: localSiteUrl(site), to: link.url }), databaseFile, {
-            prefix: inspection.config.tablePrefix,
-            serverTables: inspection.stats.tableNames
-          });
+        if (databaseBuild) {
+          await databaseBuild;
           databaseRemote = `${REMOTE_ROOT}/tmp/${operation}-database.sql.gz`;
           remoteUploads.push(databaseRemote);
           progress('Uploading the database', 0);
@@ -785,6 +797,9 @@ class SyncManager {
         progress('Push complete', null);
         return { site: updated, backup: operation, warnings };
       } finally {
+        // Let a still-running export finish before its working folder is
+        // removed, or Windows refuses to delete the file it is writing.
+        if (databaseBuild) await databaseBuild.catch(() => {});
         fs.rmSync(transfer, { recursive: true, force: true });
         if (remoteUploads.length) await session.runScript(scripts.removeFilesScript(remoteUploads)).catch(() => {});
       }
