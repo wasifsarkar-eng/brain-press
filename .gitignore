@@ -14,4 +14,6 @@ build/runtime/
 control.config.json
 server/control/config.php
 .DS_Store
-Thumbs.db
+Thumbs.db# Local-only Worker config (contains test secrets)
+server/worker/wrangler.local.toml
+server/worker/.wrangler/

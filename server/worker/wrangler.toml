@@ -1,0 +1,23 @@
+# Brain Press company control, running on Cloudflare Workers with a D1 database.
+#
+# Secrets are never written here. Set them once with:
+#   npx wrangler secret put ENROLLMENT_KEY
+#   npx wrangler secret put DASHBOARD_PASSWORD
+#   npx wrangler secret put SESSION_SECRET
+#
+# See README.md for the full setup.
+
+name = "brainpress-control"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "brainpress-control"
+# Replace with the id that `wrangler d1 create brainpress-control` prints.
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[vars]
+# New computers are approved automatically and can work at once; you still see
+# every one and can block any. Set to "false" to approve each one by hand.
+AUTO_APPROVE = "true"
