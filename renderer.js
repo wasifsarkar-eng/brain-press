@@ -648,6 +648,49 @@ function renderSettings() {
     <dt>MariaDB</dt><dd>${databaseStatus.running ? `Running on port ${escapeHtml(databaseStatus.port)}` : 'Stopped'}</dd>
     <dt>Made by</dt><dd>Muhammad Wasif</dd>`;
   renderControlStatus();
+  renderUpdateStatus();
+}
+
+// ---------- updates
+let updateState = { status: 'idle' };
+
+const UPDATE_LABELS = {
+  idle: 'Checking for updates shortly…',
+  checking: 'Checking for updates…',
+  downloading: 'Downloading the update…',
+  ready: 'An update is ready. It installs when you quit Brain Press.',
+  current: 'Brain Press is up to date.',
+  error: 'Could not check for updates.',
+  unsupported: 'Updates apply to an installed copy only.'
+};
+
+function renderUpdateStatus() {
+  const facts = $('#settings-update');
+  const actions = $('#settings-update-actions');
+  if (!facts || !actions) return;
+  const state = updateState || {};
+  const message = state.status === 'downloading' && state.percent
+    ? `Downloading the update… ${state.percent}%`
+    : (UPDATE_LABELS[state.status] || UPDATE_LABELS.idle);
+
+  facts.innerHTML = `
+    <dt>Status</dt><dd>${escapeHtml(message)}</dd>
+    ${state.version ? `<dt>New version</dt><dd>${escapeHtml(state.version)}</dd>` : ''}
+    ${state.checkedAt ? `<dt>Last checked</dt><dd>${escapeHtml(formatDate(new Date(state.checkedAt).toISOString()))}</dd>` : ''}
+    ${state.error ? `<dt>Note</dt><dd>${escapeHtml(state.error)}</dd>` : ''}`;
+
+  actions.innerHTML = state.status === 'ready'
+    ? '<button class="button button-primary button-small" id="update-install" type="button">Restart and update now</button>'
+    : `<button class="button button-quiet button-small" id="update-check" type="button"${state.status === 'checking' || state.status === 'downloading' ? ' disabled' : ''}>Check for updates</button>`;
+}
+
+async function applyUpdateState(next) {
+  const wasReady = updateState?.status === 'ready';
+  updateState = next || updateState;
+  renderUpdateStatus();
+  if (!wasReady && updateState.status === 'ready') {
+    notify(`Brain Press ${updateState.version || ''} is ready. It installs when you quit, or restart now from Settings.`.replace('  ', ' '));
+  }
 }
 
 const CONTROL_LABELS = {
@@ -1712,6 +1755,20 @@ $('#site-tools').addEventListener('click', (event) => {
   if (tool && !tool.disabled) runSiteAction(tool.dataset.tool, tool);
 });
 $('#settings-change-workspace').addEventListener('click', chooseWorkspace);
+
+$('#settings-update-actions').addEventListener('click', async (event) => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  try {
+    if (button.id === 'update-check') {
+      await applyUpdateState(await bridge.checkForUpdate());
+    } else if (button.id === 'update-install') {
+      await bridge.installUpdate();
+    }
+  } catch (error) {
+    notify(cleanIpcError(error), true);
+  }
+});
 document.querySelectorAll('[data-command="open-workspace"]').forEach((button) => button.addEventListener('click', () => bridge.openWorkspaceFolder()));
 
 $('#db-pill').addEventListener('click', async () => {
@@ -1888,3 +1945,7 @@ Promise.all([bridge.getInfo().then((info) => { appInfo = info; }), refreshState(
   .catch((error) => notify(error.message, true));
 pollRuntime();
 setInterval(pollRuntime, 4000);
+
+// Updates arrive on their own; Settings and the toast follow along.
+bridge.onUpdate((snapshot) => { applyUpdateState(snapshot); });
+bridge.updateStatus().then((snapshot) => applyUpdateState(snapshot)).catch(() => {});

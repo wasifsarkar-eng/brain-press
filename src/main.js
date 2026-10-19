@@ -11,6 +11,7 @@ const { STATE_FILE, legacyUserDataCandidates, migrateLegacyUserData } = require(
 const { MENU_IDS, buildMenuTemplate, buildSiteContextTemplate } = require('./app-menu');
 const { THEMES, normalizeTheme, themeById } = require('./themes');
 const { MIN_SIZE, captureBounds, restoreBounds } = require('./window-state');
+const { Updater } = require('./updater');
 const { ControlClient, loadControlConfig } = require('./control/control-client');
 const { deviceInfo, accountsForControl, sitesForControl } = require('./control/device-info');
 
@@ -44,6 +45,7 @@ let siteManager;
 let syncManager;
 let siteTools;
 let controlClient;
+let updater;
 let mainWindow;
 let tray = null;
 let isQuitting = false;
@@ -340,6 +342,10 @@ function updateMenu() {
       openDocs: () => shell.openPath(docsPath()),
       openLogs: () => openInShell(runtimeManager.paths.logs),
       openData: () => openInShell(runtimeManager.paths.root),
+      checkForUpdates: () => {
+        sendCommand('view:settings');
+        updater?.check({ byHand: true });
+      },
       about: () => showAbout()
     }
   })));
@@ -403,6 +409,28 @@ function registerHandlers() {
   ipcMain.on('settings:theme-sync', (event) => { event.returnValue = normalizeTheme(state.theme); });
   ipcMain.handle('settings:set-theme', (_event, themeId) => setTheme(String(themeId || '')));
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), themes: THEMES.map(({ id, label, description, mode }) => ({ id, label, description, mode })) }));
+
+  // --- Updates
+  ipcMain.handle('update:status', () => updater.snapshot());
+  ipcMain.handle('update:check', () => updater.check({ byHand: true }));
+  ipcMain.handle('update:install', async () => {
+    // Installing must not interrupt a pull or push.
+    if (syncManager?.busy()) throw new Error('A pull or push is still running. The update will install when it finishes, or when you next quit Brain Press.');
+    if (updater.snapshot().status !== 'ready') throw new Error('No update is ready to install yet.');
+    // Stop the local servers before the installer replaces the files, or
+    // MariaDB and PHP would still be running while it does. isQuitting is set
+    // first so the before-quit handler does not repeat this shutdown.
+    isQuitting = true;
+    try {
+      controlClient?.stop();
+      updater.stop();
+      syncManager?.close();
+      await runtimeManager.stopAll();
+    } catch (error) {
+      runtimeManager?.logger?.warn?.('update-shutdown-failed', { message: error.message });
+    }
+    return updater.installNow();
+  });
 
   ipcMain.handle('menu:popup', (_event, name, x, y) => {
     const item = Menu.getApplicationMenu()?.getMenuItemById(MENU_IDS[name]);
@@ -796,6 +824,22 @@ if (!migrationBlocked) app.whenReady().then(() => {
     app.exit(1);
     return;
   }
+  // Automatic updates. Only a packaged build has an update address to check,
+  // so a development run simply reports that updates do not apply.
+  updater = new Updater({
+    updater: app.isPackaged ? require('electron-updater').autoUpdater : null,
+    isPackaged: app.isPackaged,
+    currentVersion: app.getVersion(),
+    logger: {
+      info: (...args) => runtimeManager.logger?.info?.(...args),
+      warn: (...args) => runtimeManager.logger?.warn?.(...args)
+    },
+    onChange: (snapshot) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('brainpress:update', snapshot);
+    }
+  });
+  updater.start();
+
   syncManager = new SyncManager({
     runtime: runtimeManager,
     siteManager,

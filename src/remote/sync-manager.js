@@ -372,6 +372,12 @@ class SyncManager {
     return this.pool.run(account, async (session) => this.publicInspection(account, await this.inspectInternal(account, remotePath, session)));
   }
 
+  // True while any pull, push, refresh or restore is still running, so the app
+  // does not quit to install an update in the middle of one.
+  busy() {
+    return this.siteLocks.size > 0;
+  }
+
   lockSite(siteId, operation) {
     if (this.siteLocks.has(siteId)) return Promise.reject(new Error('Another pull or push is already running for this site.'));
     this.siteLocks.add(siteId);

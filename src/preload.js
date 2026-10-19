@@ -10,6 +10,10 @@ contextBridge.exposeInMainWorld('brainpress', {
   // Read synchronously once, so the first paint already uses the saved theme.
   initialTheme: ipcRenderer.sendSync('settings:theme-sync'),
   getInfo: () => ipcRenderer.invoke('app:info'),
+  updateStatus: () => ipcRenderer.invoke('update:status'),
+  checkForUpdate: () => ipcRenderer.invoke('update:check'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdate: (listener) => subscribe('brainpress:update', listener),
   setTheme: (themeId) => ipcRenderer.invoke('settings:set-theme', themeId),
   onTheme: (listener) => subscribe('brainpress:theme', listener),
   onCommand: (listener) => subscribe('brainpress:command', listener),

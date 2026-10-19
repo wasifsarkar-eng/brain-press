@@ -1,7 +1,7 @@
-﻿{
+{
   "name": "brain-press",
   "productName": "Brain Press",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "private": true,
   "author": "Muhammad Wasif",
   "description": "Pull WordPress sites from cPanel, work on them locally, and push them back safely.",
@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "basic-ftp": "^5.0.5",
+    "electron-updater": "^6.6.2",
     "ssh2": "^1.17.0",
     "tar": "^7.5.22",
     "yauzl": "^3.2.0"
@@ -29,6 +30,12 @@
     "appId": "com.brainpress.desktop",
     "productName": "Brain Press",
     "npmRebuild": false,
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://muhammadwasif.com/brainpress/updates/"
+      }
+    ],
     "directories": {
       "output": "release"
     },

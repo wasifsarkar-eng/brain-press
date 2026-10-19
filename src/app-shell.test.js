@@ -24,7 +24,7 @@ test('the application menu has File, Sites, View, and Help with the requested co
   assert.ok(theme.submenu.every((entry) => entry.type === 'radio'));
   assert.ok(items(MENU_IDS.view).some((entry) => entry.role === 'reload'));
   assert.ok(items(MENU_IDS.view).some((entry) => entry.role === 'zoomIn'));
-  for (const id of ['docs', 'logs', 'about']) assert.ok(byId(items(MENU_IDS.help), id), id);
+  for (const id of ['docs', 'logs', 'check-updates', 'about']) assert.ok(byId(items(MENU_IDS.help), id), id);
 });
 
 test('site commands follow the selected site', () => {
