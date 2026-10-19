@@ -3,7 +3,7 @@ const test = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ControlClient, normalizeControlUrl } = require('./control-client');
+const { ControlClient, loadControlConfig, normalizeControlUrl } = require('./control-client');
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'bp-control-'));
@@ -263,4 +263,63 @@ test('a block still lands on the next action once the confirmation is stale', as
   approval = 'blocked';
   clock += 6000;
   await assert.rejects(() => client.requireApproval('push'), /blocked/i);
+});
+
+test('a spare address is used when the first one cannot be reached', async () => {
+  const tried = [];
+  const fetchImpl = async (url, options) => {
+    tried.push(url);
+    if (url.startsWith('https://primary')) throw Object.assign(new Error('fetch failed'), { cause: { code: 'ETIMEDOUT' } });
+    return { ok: true, status: 200, text: async () => JSON.stringify({ deviceId: 'dev-1', approval: 'approved' }) };
+  };
+  const client = new ControlClient({
+    config: { url: 'https://primary.example.com', fallbackUrls: ['https://spare.example.com'], enrollmentKey: 'k' },
+    statePath: path.join(tempDir(), 'control.json'),
+    credentialStore: memoryCredentialStore(),
+    device: { info: () => ({}) },
+    fetchImpl
+  });
+
+  await client.enroll();
+  assert.equal(client.snapshot().approval, 'approved');
+  assert.ok(tried[0].startsWith('https://primary'), 'the primary is tried first');
+  assert.ok(tried[1].startsWith('https://spare'), 'then the spare');
+  assert.equal(client.activeUrl(), 'https://spare.example.com', 'the working address is kept');
+
+  // The next call goes straight to the address that worked.
+  tried.length = 0;
+  await client.heartbeat();
+  assert.ok(tried[0].startsWith('https://spare'));
+});
+
+test('a refusal from the server is not retried on another address', async () => {
+  const tried = [];
+  const fetchImpl = async (url) => {
+    tried.push(url);
+    return { ok: false, status: 403, text: async () => JSON.stringify({ error: 'Wrong enrollment key.' }) };
+  };
+  const client = new ControlClient({
+    config: { url: 'https://primary.example.com', fallbackUrls: ['https://spare.example.com'], enrollmentKey: 'bad' },
+    statePath: path.join(tempDir(), 'control.json'),
+    credentialStore: memoryCredentialStore(),
+    device: { info: () => ({}) },
+    fetchImpl
+  });
+  await assert.rejects(() => client.enroll(), /Wrong enrollment key/);
+  assert.equal(tried.length, 1, 'the server answered, so no spare is tried');
+});
+
+test('fallback addresses must be valid https URLs', () => {
+  const dir = tempDir();
+  fs.writeFileSync(path.join(dir, 'control.config.json'), JSON.stringify({
+    url: 'https://a.example.com', fallbackUrls: ['https://b.example.com/', 'http://insecure.example.com']
+  }));
+  assert.throws(() => loadControlConfig(dir, {}), /https/);
+
+  fs.writeFileSync(path.join(dir, 'control.config.json'), JSON.stringify({
+    url: 'https://a.example.com', fallbackUrls: ['https://b.example.com/'], proxy: 'http://proxy:8080'
+  }));
+  const config = loadControlConfig(dir, {});
+  assert.deepEqual(config.fallbackUrls, ['https://b.example.com']);
+  assert.equal(config.proxy, 'http://proxy:8080');
 });

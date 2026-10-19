@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, ipcMain, safeStorage, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, ipcMain, net, safeStorage, screen, session, shell } = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -763,12 +763,22 @@ if (!migrationBlocked) app.whenReady().then(() => {
   siteTools = new SiteTools({ runtime: runtimeManager, siteManager });
   try {
     const controlConfig = loadControlConfig(app.getAppPath());
+    // A proxy named in the config wins; otherwise Chromium follows whatever
+    // Windows is set to use, including an automatic configuration script.
+    if (controlConfig.proxy) {
+      session.defaultSession.setProxy({ proxyRules: controlConfig.proxy })
+        .catch((error) => runtimeManager.logger?.warn?.('control-proxy-failed', { message: error.message }));
+    }
     controlClient = new ControlClient({
       config: controlConfig,
       statePath: path.join(app.getPath('userData'), 'BrainPress', 'data', 'config', 'control.json'),
       // A getter, because the credential store is created during runtime
       // initialization, which runs after this client is constructed.
       credentialStore: () => runtimeManager.credentialStore,
+      // Chromium's network stack, so the dashboard is reached through whatever
+      // proxy Windows is set to use. Node's own fetch ignores those settings,
+      // which leaves the app unable to connect on a proxied office network.
+      fetchImpl: (url, options) => net.fetch(url, options),
       device: {
         info: () => deviceInfo(app, {
           accounts: accountsForControl(state.accounts),

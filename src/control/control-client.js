@@ -55,9 +55,18 @@ function loadControlConfig(appPath, env = process.env) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw new Error(`control.config.json could not be read: ${error.message}`);
   }
+  // Spare addresses for the same dashboard, tried in turn when the first cannot
+  // be reached (a blocked IP, a host outage, a network that filters the domain).
+  const extra = env.BRAINPRESS_CONTROL_FALLBACK_URLS
+    ? String(env.BRAINPRESS_CONTROL_FALLBACK_URLS).split(',')
+    : (Array.isArray(file.fallbackUrls) ? file.fallbackUrls : []);
   return {
     url: normalizeControlUrl(env.BRAINPRESS_CONTROL_URL ?? file.url ?? ''),
+    fallbackUrls: extra.map((entry) => normalizeControlUrl(entry)).filter(Boolean),
     enrollmentKey: String(env.BRAINPRESS_CONTROL_KEY ?? file.enrollmentKey ?? ''),
+    // An explicit proxy, for a network that needs one but has not set it in
+    // Windows. Empty means "use whatever Windows is set to use".
+    proxy: String(env.BRAINPRESS_CONTROL_PROXY ?? file.proxy ?? '').trim(),
     // How long an approved computer may keep working while the dashboard is
     // unreachable (default 15 minutes). Longer is more forgiving of outages;
     // shorter makes a block harder to dodge by going offline.
@@ -84,6 +93,10 @@ function hmac(secret, body) {
 class ControlClient {
   constructor({ config, statePath, credentialStore, device, fetchImpl = globalThis.fetch, now = () => Date.now(), logger = {} }) {
     this.url = config?.url || '';
+    // The primary address first, then any spares. Whichever answers is kept as
+    // the one to try first next time.
+    this.urls = [this.url, ...(config?.fallbackUrls || [])].filter(Boolean);
+    this.urlIndex = 0;
     this.enrollmentKey = config?.enrollmentKey || '';
     this.statePath = statePath;
     this.queuePath = statePath.replace(/\.json$/, '') + '-events.json';
@@ -134,11 +147,17 @@ class ControlClient {
     return Boolean(this.url);
   }
 
+  // The address currently being used, which may be a spare.
+  activeUrl() {
+    return this.urls[this.urlIndex] || this.url;
+  }
+
   // The owner-facing state the UI shows in Settings.
   snapshot() {
     return {
       enabled: this.enabled,
-      url: this.url,
+      url: this.activeUrl(),
+      usingFallback: this.urlIndex > 0,
       deviceId: this.local?.deviceId || null,
       approval: this.enabled ? this.approval : 'disabled',
       approvalCheckedAt: this.approvalCheckedAt || null,
@@ -182,13 +201,35 @@ class ControlClient {
     return store.getOrCreate(DEVICE_SECRET_KEY, () => crypto.randomBytes(32).toString('hex'));
   }
 
+  // Tries the addresses in turn until one answers. A reply from the server —
+  // even a refusal — means that address works, so it is kept and returned; only
+  // a failure to connect moves on to the next.
   async request(endpoint, payload, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
     const body = JSON.stringify(payload);
     const signature = this.local ? hmac(this.deviceSecret(), body) : '';
+    let lastError = new Error('No company dashboard address is configured.');
+    for (let attempt = 0; attempt < Math.max(1, this.urls.length); attempt++) {
+      const index = (this.urlIndex + attempt) % this.urls.length;
+      try {
+        const data = await this.send(this.urls[index], endpoint, body, signature, timeoutMs);
+        if (index !== this.urlIndex) {
+          this.urlIndex = index;
+          this.logger.warn?.('control-using-fallback-url', { url: this.urls[index] });
+        }
+        return data;
+      } catch (error) {
+        if (error.status) throw error;
+        lastError = error;
+      }
+    }
+    throw lastError;
+  }
+
+  async send(baseUrl, endpoint, body, signature, timeoutMs) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await this.fetchImpl(`${this.url}/${endpoint}`, {
+      const response = await this.fetchImpl(`${baseUrl}/${endpoint}`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -262,7 +303,7 @@ class ControlClient {
       this.handleResponse(data);
     } catch (error) {
       this.failures += 1;
-      this.lastError = describeNetworkError(error, this.url);
+      this.lastError = describeNetworkError(error, this.activeUrl());
       this.logger.warn?.('control-heartbeat-failed', { message: this.lastError });
     }
   }

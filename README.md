@@ -154,10 +154,21 @@ login) there with who, when, which computer, and which public IP. A computer you
 have not approved — or one you block — cannot use cPanel. The app shows each
 user, in Settings, that it is managed and its approval status.
 
+Clicking a computer in the dashboard opens its own page: its counts, a chart of
+the last fortnight, its cPanel accounts and sites, and its full activity, which
+can be filtered and downloaded as CSV. Approving or blocking takes effect on
+that computer's next cPanel action, and within about a minute while it is idle.
+
 This is off unless you bundle a `control.config.json` pointing at your
 dashboard. Setup (a small PHP + MySQL service for your own cPanel, e.g.
-Hostinger) is in [server/control/README.md](server/control/README.md). The
-strongest protection is still on the hosting side: set cPanel accounts up
+Hostinger) is in [server/control/README.md](server/control/README.md). That file
+also covers the settings for networks where the dashboard is hard to reach:
+spare addresses (`fallbackUrls`), an explicit `proxy` for offices whose proxy
+Windows does not know about, and how long an approved computer may keep working
+during an outage (`offlineGraceMinutes`). The app otherwise follows whatever
+proxy Windows is set to use.
+
+The strongest protection is still on the hosting side: set cPanel accounts up
 yourself, give each person their own SSH key, and restrict SSH to your office IP
 where you can.
 
@@ -197,7 +208,7 @@ Passwords and key passphrases are encrypted with Windows credential protection (
   - Deleted files are not removed on the server.
 - **URLs:** the `www.` and non-`www.` forms of the live host are both rewritten when pulling. Other hostnames that also point at the site are not.
 - **Local server:** PHP's built-in web server is a development server. Local sites run on `http://localhost:<port>`, without SSL or custom domains.
-- **New sites:** new blank sites use the bundled WordPress version and finish setup in the browser. Changing a site's WordPress version, and listing versions, needs an internet connection to WordPress.org.
+- **New sites:** new blank sites use the bundled WordPress version and finish setup in the browser. Changing a site's WordPress version, and listing versions, needs an internet connection to WordPress.org. These two calls go straight out and do not follow a Windows proxy, so on a network that requires one they fail even though the company dashboard still works.
 - **PHP:** only the bundled PHP versions can be used (8.1, 8.2, 8.3, 8.4). A site whose server runs another version (for example 7.4 or 8.5) uses PHP 8.4 locally.
 - **Platform:** Windows x64 only.
 - **Testing:** pull, push, restore, and refresh are tested end to end against a simulated cPanel account (Git Bash behind an SSH server, with a separate MariaDB as the host database). Try a staging copy on your real host before relying on it for production sites. A clean-machine installer test is also still to do.

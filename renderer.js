@@ -665,7 +665,7 @@ function renderControlStatus() {
   panel.hidden = false;
   $('#settings-control').innerHTML = `
     <dt>Status</dt><dd>${escapeHtml(CONTROL_LABELS[control.approval] || CONTROL_LABELS.unknown)}</dd>
-    <dt>Dashboard</dt><dd class="selectable">${escapeHtml(control.url || '—')}</dd>
+    <dt>Dashboard</dt><dd class="selectable">${escapeHtml(control.url || '—')}${control.usingFallback ? ' <small class="field-hint">(spare address — the main one could not be reached)</small>' : ''}</dd>
     <dt>This computer</dt><dd class="selectable">${escapeHtml(control.deviceId || 'registering…')}</dd>
     <dt>Last confirmed</dt><dd>${control.approvalCheckedAt ? escapeHtml(formatDate(new Date(control.approvalCheckedAt).toISOString())) : '—'}</dd>
     ${control.error ? `<dt>Note</dt><dd>${escapeHtml(control.error)}</dd>` : ''}`;
