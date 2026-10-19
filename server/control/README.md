@@ -51,22 +51,49 @@ makes this both fair and legally sound.
 
 ## Day to day
 
-- When someone installs the app, it appears in the dashboard as **pending**.
-  Click **Approve** to let that computer work, or leave it / **Block** it if you
-  do not recognise it. A new install at home shows up here the moment it runs.
-- The **Recent activity** table shows pulls, pushes, restores, deletes, and
-  admin logins, with the computer, result, details (site, account, IP), and
-  time.
-- To cut off a computer immediately, **Block** it. Within a few minutes (and
-  before its next cPanel action) the app stops working on that machine.
+- When someone installs the app, it appears in the dashboard. If you set
+  `auto_approve` to false it waits as **pending** until you click **Approve**;
+  otherwise it can work at once and you can **Block** it. A new install at home
+  shows up here the moment it runs.
+- Click a computer to open **its own page**: how many actions and errors it has
+  run, a chart of the last fortnight, its cPanel accounts and sites, and its
+  full activity. Both pages filter by action, result and free text, and
+  **Download CSV** saves whatever the filters show.
+- To cut off a computer, **Block** it. It stops on its very next cPanel action,
+  and within about a minute even if it is sitting idle. **Approve** puts it
+  back just as quickly.
+- **Remove** takes an old or wiped machine off the list. If that same computer
+  runs Brain Press again it appears fresh, ready to approve.
+
+## When the dashboard cannot be reached
+
+Some networks block a domain, and a host can block an IP that retries too often.
+Three settings in `control.config.json` help:
+
+- **`fallbackUrls`** — spare addresses for the same dashboard, tried in turn
+  when the first does not answer. Point them at the same database (a second
+  domain, or a Cloudflare-fronted hostname). The app keeps using whichever
+  answered, and Settings shows when it is on a spare.
+- **`proxy`** — leave empty to use whatever proxy Windows is set to use, which
+  suits most offices. Set it (`http://proxy.company.com:8080`) only for a
+  network that needs a proxy Windows does not know about.
+- **`offlineGraceMinutes`** — how long an approved computer may keep working
+  while the dashboard is unreachable (default 15). Longer is kinder during an
+  outage; shorter makes a block harder to dodge by going offline.
+
+Putting the dashboard behind Cloudflare is worth doing anyway: your host then
+sees Cloudflare rather than each office IP, so an IP block is far less likely.
 
 ## Notes & limits
 
 - All times are stored and shown in UTC.
 - The app keeps audit events locally and resends them until the dashboard
   confirms, so a dropped connection does not lose a record. A computer kept
-  fully offline cannot run cPanel actions, because approval must be re-confirmed
-  every 15 minutes.
+  fully offline cannot run cPanel actions for long, because approval must be
+  re-confirmed within the grace window (15 minutes by default).
+- While the dashboard is unreachable the app says so plainly, rather than
+  claiming the computer is waiting for approval, and it slows its retries
+  (1, 2, 4 … up to 10 minutes) so your host does not see a flood of requests.
 - The device signs each request with a secret shared only at enrollment, so one
   computer cannot report as another. Keep `config.php` unreadable (the included
   `.htaccess` denies direct web access; serving PHP as source would expose it,

@@ -22,6 +22,24 @@ class PhpManager {
     this.processFactory = processFactory;
     this.servers = new Map();
     this.starting = new Map();
+    // Checking a PHP build costs two php.exe launches, and the app asks for it
+    // after every action. The answer only changes when the binary or its ini
+    // changes, so a verified result is kept and reused.
+    this.runtimeChecks = new Map();
+  }
+
+  // Identifies a PHP build by its executable, its ini, and their timestamps, so
+  // a replaced runtime or a rewritten ini is checked again.
+  runtimeCheckKey(phpExecutable, iniPath) {
+    let stamp = 'missing';
+    try {
+      const exe = fs.statSync(phpExecutable);
+      const ini = fs.statSync(iniPath, { throwIfNoEntry: false });
+      stamp = `${exe.mtimeMs}:${exe.size}:${ini ? `${ini.mtimeMs}:${ini.size}` : 0}`;
+    } catch {
+      // A missing file is never cached, so the next call checks again.
+    }
+    return `${phpExecutable}|${iniPath}|${stamp}`;
   }
 
   // Checks one PHP build (the default unless `phpRoot` and `phpIniPath` name
@@ -32,6 +50,9 @@ class PhpManager {
     if (!fs.existsSync(phpExecutable)) {
       return { valid: false, version: null, extensions: {}, error: 'Brain Press PHP runtime is missing.' };
     }
+    const cacheKey = this.runtimeCheckKey(phpExecutable, iniPath);
+    const cached = this.runtimeChecks.get(cacheKey);
+    if (cached) return cached;
 
     try {
       const [versionResult, moduleResult] = await Promise.all([
@@ -48,7 +69,7 @@ class PhpManager {
       const missing = Object.entries(extensions).filter(([, loaded]) => !loaded).map(([name]) => name);
       const supportedVersion = /^8\.[1-9]\./.test(version);
 
-      return {
+      const result = {
         valid: supportedVersion && missing.length === 0,
         version,
         extensions,
@@ -58,6 +79,10 @@ class PhpManager {
             ? `Brain Press PHP is missing required extensions: ${missing.join(', ')}.`
             : null
       };
+      // Only a good result is remembered, so a broken runtime is re-checked
+      // after the user fixes it.
+      if (result.valid) this.runtimeChecks.set(cacheKey, result);
+      return result;
     } catch (error) {
       return {
         valid: false,

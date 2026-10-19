@@ -23,6 +23,12 @@ const APPROVAL_FRESH_MS = 15 * 60 * 1000;
 // minute; an active one re-checks on its very next cPanel action anyway.
 const HEARTBEAT_MS = 60 * 1000;
 const REQUEST_TIMEOUT_MS = 15000;
+// A heartbeat runs before every cPanel action, so it gives up quickly: an
+// unreachable dashboard must not make each action sit and wait.
+const HEARTBEAT_TIMEOUT_MS = 5000;
+// A confirmation this recent is reused instead of asking again, so a burst of
+// actions costs one round trip rather than one each.
+const RECHECK_AFTER_MS = 5000;
 const MAX_QUEUED_EVENTS = 5000;
 
 function normalizeControlUrl(rawUrl) {
@@ -49,10 +55,35 @@ function loadControlConfig(appPath, env = process.env) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw new Error(`control.config.json could not be read: ${error.message}`);
   }
+  // Spare addresses for the same dashboard, tried in turn when the first cannot
+  // be reached (a blocked IP, a host outage, a network that filters the domain).
+  const extra = env.BRAINPRESS_CONTROL_FALLBACK_URLS
+    ? String(env.BRAINPRESS_CONTROL_FALLBACK_URLS).split(',')
+    : (Array.isArray(file.fallbackUrls) ? file.fallbackUrls : []);
   return {
     url: normalizeControlUrl(env.BRAINPRESS_CONTROL_URL ?? file.url ?? ''),
-    enrollmentKey: String(env.BRAINPRESS_CONTROL_KEY ?? file.enrollmentKey ?? '')
+    fallbackUrls: extra.map((entry) => normalizeControlUrl(entry)).filter(Boolean),
+    enrollmentKey: String(env.BRAINPRESS_CONTROL_KEY ?? file.enrollmentKey ?? ''),
+    // An explicit proxy, for a network that needs one but has not set it in
+    // Windows. Empty means "use whatever Windows is set to use".
+    proxy: String(env.BRAINPRESS_CONTROL_PROXY ?? file.proxy ?? '').trim(),
+    // How long an approved computer may keep working while the dashboard is
+    // unreachable (default 15 minutes). Longer is more forgiving of outages;
+    // shorter makes a block harder to dodge by going offline.
+    offlineGraceMinutes: Number(file.offlineGraceMinutes) > 0 ? Number(file.offlineGraceMinutes) : undefined
   };
+}
+
+// Turns a low-level network failure into something an employee can act on.
+function describeNetworkError(error, url) {
+  let host = '';
+  try { host = new URL(url).host; } catch {}
+  const code = error?.cause?.code || error?.code || '';
+  if (error?.status) return error.message;
+  if (/TIMEOUT|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET/i.test(code) || /fetch failed|aborted/i.test(error?.message || '')) {
+    return `The company dashboard (${host || 'server'}) is not responding (${code || 'no connection'}). The website may be down, or its host may be blocking this network.`;
+  }
+  return error?.message || 'Unknown network error.';
 }
 
 function hmac(secret, body) {
@@ -62,6 +93,10 @@ function hmac(secret, body) {
 class ControlClient {
   constructor({ config, statePath, credentialStore, device, fetchImpl = globalThis.fetch, now = () => Date.now(), logger = {} }) {
     this.url = config?.url || '';
+    // The primary address first, then any spares. Whichever answers is kept as
+    // the one to try first next time.
+    this.urls = [this.url, ...(config?.fallbackUrls || [])].filter(Boolean);
+    this.urlIndex = 0;
     this.enrollmentKey = config?.enrollmentKey || '';
     this.statePath = statePath;
     this.queuePath = statePath.replace(/\.json$/, '') + '-events.json';
@@ -71,10 +106,12 @@ class ControlClient {
     this.now = now;
     this.logger = logger;
 
-    this.local = null;          // { deviceId, enrolledAt }
+    this.local = null;          // { deviceId, enrolledAt, approval?, approvalCheckedAt? }
     this.approval = 'unknown';  // 'approved' | 'blocked' | 'pending' | 'unknown'
     this.approvalCheckedAt = 0;
     this.lastError = null;
+    this.failures = 0;          // consecutive failed requests, for backoff
+    this.graceMs = Number(config?.offlineGraceMinutes) > 0 ? Number(config.offlineGraceMinutes) * 60 * 1000 : APPROVAL_FRESH_MS;
     this.heartbeatTimer = null;
     this.flushing = null;
     // A remote command the dashboard can set for this device, e.g. 'wipe'.
@@ -110,11 +147,17 @@ class ControlClient {
     return Boolean(this.url);
   }
 
+  // The address currently being used, which may be a spare.
+  activeUrl() {
+    return this.urls[this.urlIndex] || this.url;
+  }
+
   // The owner-facing state the UI shows in Settings.
   snapshot() {
     return {
       enabled: this.enabled,
-      url: this.url,
+      url: this.activeUrl(),
+      usingFallback: this.urlIndex > 0,
       deviceId: this.local?.deviceId || null,
       approval: this.enabled ? this.approval : 'disabled',
       approvalCheckedAt: this.approvalCheckedAt || null,
@@ -126,7 +169,15 @@ class ControlClient {
     if (this.local) return this.local;
     try {
       const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8'));
-      if (parsed && typeof parsed.deviceId === 'string') this.local = parsed;
+      if (parsed && typeof parsed.deviceId === 'string') {
+        this.local = parsed;
+        // The last decision the dashboard confirmed survives a restart, so a
+        // short dashboard outage does not stop an approved computer at once.
+        if (this.approval === 'unknown' && ['approved', 'blocked', 'pending'].includes(parsed.approval)) {
+          this.approval = parsed.approval;
+          this.approvalCheckedAt = Number(parsed.approvalCheckedAt) || 0;
+        }
+      }
     } catch {
       // No identity yet; enrollment creates one.
     }
@@ -150,13 +201,35 @@ class ControlClient {
     return store.getOrCreate(DEVICE_SECRET_KEY, () => crypto.randomBytes(32).toString('hex'));
   }
 
-  async request(endpoint, payload) {
+  // Tries the addresses in turn until one answers. A reply from the server —
+  // even a refusal — means that address works, so it is kept and returned; only
+  // a failure to connect moves on to the next.
+  async request(endpoint, payload, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
     const body = JSON.stringify(payload);
     const signature = this.local ? hmac(this.deviceSecret(), body) : '';
+    let lastError = new Error('No company dashboard address is configured.');
+    for (let attempt = 0; attempt < Math.max(1, this.urls.length); attempt++) {
+      const index = (this.urlIndex + attempt) % this.urls.length;
+      try {
+        const data = await this.send(this.urls[index], endpoint, body, signature, timeoutMs);
+        if (index !== this.urlIndex) {
+          this.urlIndex = index;
+          this.logger.warn?.('control-using-fallback-url', { url: this.urls[index] });
+        }
+        return data;
+      } catch (error) {
+        if (error.status) throw error;
+        lastError = error;
+      }
+    }
+    throw lastError;
+  }
+
+  async send(baseUrl, endpoint, body, signature, timeoutMs) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await this.fetchImpl(`${this.url}/${endpoint}`, {
+      const response = await this.fetchImpl(`${baseUrl}/${endpoint}`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
@@ -209,6 +282,12 @@ class ControlClient {
       this.approval = approval;
       this.approvalCheckedAt = this.now();
       this.lastError = null;
+      this.failures = 0;
+      if (this.local && (this.local.approval !== approval || this.now() - (this.local.approvalCheckedAt || 0) > 60 * 1000)) {
+        try {
+          this.saveIdentity({ ...this.local, approval, approvalCheckedAt: this.approvalCheckedAt });
+        } catch { /* remembering is best-effort */ }
+      }
     }
     return this.approval;
   }
@@ -216,25 +295,42 @@ class ControlClient {
   async heartbeat(info = this.device.info()) {
     if (!this.enabled || !this.loadIdentity()) return;
     try {
-      const data = await this.request('heartbeat', { device: info, at: new Date(this.now()).toISOString() });
+      const data = await this.request(
+        'heartbeat',
+        { device: info, at: new Date(this.now()).toISOString() },
+        { timeoutMs: HEARTBEAT_TIMEOUT_MS }
+      );
       this.handleResponse(data);
     } catch (error) {
-      this.lastError = error.message;
-      this.logger.warn?.('control-heartbeat-failed', { message: error.message });
+      this.failures += 1;
+      this.lastError = describeNetworkError(error, this.activeUrl());
+      this.logger.warn?.('control-heartbeat-failed', { message: this.lastError });
     }
+  }
+
+  // After failures, wait longer between heartbeats (1, 2, 4 … up to 10 min) so
+  // an unreachable dashboard is not hammered — hosts' firewalls block IPs that
+  // keep retrying.
+  nextHeartbeatDelay() {
+    if (!this.failures) return HEARTBEAT_MS;
+    return Math.min(HEARTBEAT_MS * 2 ** Math.min(this.failures, 4), 10 * 60 * 1000);
   }
 
   startHeartbeat() {
     if (!this.enabled || this.heartbeatTimer) return;
-    this.heartbeatTimer = setInterval(() => {
-      this.heartbeat().catch(() => {});
-      this.flush().catch(() => {});
-    }, HEARTBEAT_MS);
-    this.heartbeatTimer.unref?.();
+    const tick = () => {
+      this.heartbeatTimer = setTimeout(async () => {
+        await this.heartbeat().catch(() => {});
+        if (!this.failures) await this.flush().catch(() => {});
+        if (this.heartbeatTimer) tick();
+      }, this.nextHeartbeatDelay());
+      this.heartbeatTimer.unref?.();
+    };
+    tick();
   }
 
   stop() {
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.heartbeatTimer) clearTimeout(this.heartbeatTimer);
     this.heartbeatTimer = null;
   }
 
@@ -243,22 +339,29 @@ class ControlClient {
   // cannot pull, push, restore, delete, or log in as admin.
   async requireApproval(action) {
     if (!this.enabled) return;
-    // Always re-check with the dashboard before a cPanel action, so an approve
-    // or block the owner just made takes effect on the very next action instead
-    // of waiting for the next scheduled heartbeat.
-    try {
-      await this.heartbeat();
-    } catch {
-      // handled below by the approval check and the freshness window
+    // Re-check with the dashboard before a cPanel action, so an approve or block
+    // the owner just made takes effect on the next action rather than waiting
+    // for the scheduled heartbeat. A confirmation from the last few seconds is
+    // reused, so a run of actions does not pay for a round trip each time.
+    if (this.now() - this.approvalCheckedAt > RECHECK_AFTER_MS) {
+      try {
+        await this.heartbeat();
+      } catch {
+        // handled below by the approval check and the freshness window
+      }
     }
+    const unreachable = this.failures > 0;
     if (this.approval === 'blocked') {
       throw new Error('This computer has been blocked by your company. Contact the Brain Press administrator.');
+    }
+    if (this.approval === 'unknown' && unreachable) {
+      throw new Error(`Brain Press can't reach your company dashboard, so cPanel actions are paused until it is reachable again. ${this.lastError || ''}`.trim());
     }
     if (this.approval === 'pending' || this.approval === 'unknown') {
       throw new Error('This computer is waiting for approval from your company before it can use cPanel accounts.');
     }
-    if (this.now() - this.approvalCheckedAt > APPROVAL_FRESH_MS) {
-      throw new Error('Brain Press could not confirm this computer with your company. Check your internet connection and try again.');
+    if (this.now() - this.approvalCheckedAt > this.graceMs) {
+      throw new Error(`Brain Press could not confirm this computer with your company dashboard recently, so cPanel actions are paused. ${this.lastError || 'Check your internet connection and try again.'}`.trim());
     }
     // The caller records the action (with its outcome) via logEvent; gating and
     // logging are kept separate so a failed action is still logged as a failure.

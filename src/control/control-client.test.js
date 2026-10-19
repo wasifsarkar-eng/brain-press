@@ -3,7 +3,7 @@ const test = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ControlClient, normalizeControlUrl } = require('./control-client');
+const { ControlClient, loadControlConfig, normalizeControlUrl } = require('./control-client');
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'bp-control-'));
@@ -194,4 +194,132 @@ test('events survive when the dashboard is unreachable', async () => {
   await client.flush();
   assert.ok(delivered.some((event) => event.action === 'restore'));
   assert.equal(client.readQueue().length, 0, 'queue drains once back online');
+});
+
+test('the last confirmed approval survives a restart', async () => {
+  const { client, dir } = makeClient();
+  await client.enroll();
+  assert.equal(client.snapshot().approval, 'approved');
+  // A fresh client on the same state file, with the dashboard unreachable.
+  const offline = new ControlClient({
+    config: { url: 'https://dash.example.com', enrollmentKey: 'k' },
+    statePath: path.join(dir, 'control.json'),
+    credentialStore: memoryCredentialStore(),
+    device: { info: () => ({}) },
+    fetchImpl: async () => { throw Object.assign(new Error('fetch failed'), { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }); },
+    now: () => 1_000_000 + 60_000
+  });
+  offline.loadIdentity();
+  assert.equal(offline.snapshot().approval, 'approved');
+  await offline.requireApproval('pull'); // within the grace window, still allowed
+});
+
+test('an unreachable dashboard is reported as such, not as "waiting for approval"', async () => {
+  const client = new ControlClient({
+    config: { url: 'https://dash.example.com', enrollmentKey: 'k' },
+    statePath: path.join(tempDir(), 'control.json'),
+    credentialStore: memoryCredentialStore(),
+    device: { info: () => ({}) },
+    fetchImpl: async () => { throw Object.assign(new Error('fetch failed'), { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }); }
+  });
+  client.saveIdentity({ deviceId: 'dev-9', enrolledAt: 'x' });
+  await assert.rejects(() => client.requireApproval('pull'), /can't reach your company dashboard/);
+  assert.match(client.snapshot().error, /dash\.example\.com.*not responding/);
+});
+
+test('heartbeats back off while the dashboard is down', () => {
+  const { client } = makeClient();
+  assert.equal(client.nextHeartbeatDelay(), 60 * 1000);
+  client.failures = 1;
+  assert.equal(client.nextHeartbeatDelay(), 2 * 60 * 1000);
+  client.failures = 9;
+  assert.equal(client.nextHeartbeatDelay(), 10 * 60 * 1000);
+});
+
+test('a run of actions reuses one recent confirmation instead of asking each time', async () => {
+  let clock = 1_000_000;
+  const { fetchImpl, calls } = fakeFetch(() => ({ data: { deviceId: 'dev-1', approval: 'approved' } }));
+  const { client } = makeClient({ fetch: { fetchImpl, calls }, now: () => clock });
+  await client.enroll();
+  const afterEnroll = calls.length;
+
+  await client.requireApproval('pull');
+  await client.requireApproval('push');
+  assert.equal(calls.length, afterEnroll, 'no extra round trip while the confirmation is fresh');
+
+  clock += 6000; // past the re-check window
+  await client.requireApproval('push');
+  assert.equal(calls.length, afterEnroll + 1, 'checked again once it is no longer fresh');
+});
+
+test('a block still lands on the next action once the confirmation is stale', async () => {
+  let clock = 1_000_000;
+  let approval = 'approved';
+  const { fetchImpl, calls } = fakeFetch(() => ({ data: { deviceId: 'dev-1', approval } }));
+  const { client } = makeClient({ fetch: { fetchImpl, calls }, now: () => clock });
+  await client.enroll();
+  await client.requireApproval('pull');
+
+  approval = 'blocked';
+  clock += 6000;
+  await assert.rejects(() => client.requireApproval('push'), /blocked/i);
+});
+
+test('a spare address is used when the first one cannot be reached', async () => {
+  const tried = [];
+  const fetchImpl = async (url, options) => {
+    tried.push(url);
+    if (url.startsWith('https://primary')) throw Object.assign(new Error('fetch failed'), { cause: { code: 'ETIMEDOUT' } });
+    return { ok: true, status: 200, text: async () => JSON.stringify({ deviceId: 'dev-1', approval: 'approved' }) };
+  };
+  const client = new ControlClient({
+    config: { url: 'https://primary.example.com', fallbackUrls: ['https://spare.example.com'], enrollmentKey: 'k' },
+    statePath: path.join(tempDir(), 'control.json'),
+    credentialStore: memoryCredentialStore(),
+    device: { info: () => ({}) },
+    fetchImpl
+  });
+
+  await client.enroll();
+  assert.equal(client.snapshot().approval, 'approved');
+  assert.ok(tried[0].startsWith('https://primary'), 'the primary is tried first');
+  assert.ok(tried[1].startsWith('https://spare'), 'then the spare');
+  assert.equal(client.activeUrl(), 'https://spare.example.com', 'the working address is kept');
+
+  // The next call goes straight to the address that worked.
+  tried.length = 0;
+  await client.heartbeat();
+  assert.ok(tried[0].startsWith('https://spare'));
+});
+
+test('a refusal from the server is not retried on another address', async () => {
+  const tried = [];
+  const fetchImpl = async (url) => {
+    tried.push(url);
+    return { ok: false, status: 403, text: async () => JSON.stringify({ error: 'Wrong enrollment key.' }) };
+  };
+  const client = new ControlClient({
+    config: { url: 'https://primary.example.com', fallbackUrls: ['https://spare.example.com'], enrollmentKey: 'bad' },
+    statePath: path.join(tempDir(), 'control.json'),
+    credentialStore: memoryCredentialStore(),
+    device: { info: () => ({}) },
+    fetchImpl
+  });
+  await assert.rejects(() => client.enroll(), /Wrong enrollment key/);
+  assert.equal(tried.length, 1, 'the server answered, so no spare is tried');
+});
+
+test('fallback addresses must be valid https URLs', () => {
+  const dir = tempDir();
+  fs.writeFileSync(path.join(dir, 'control.config.json'), JSON.stringify({
+    url: 'https://a.example.com', fallbackUrls: ['https://b.example.com/', 'http://insecure.example.com']
+  }));
+  assert.throws(() => loadControlConfig(dir, {}), /https/);
+
+  fs.writeFileSync(path.join(dir, 'control.config.json'), JSON.stringify({
+    url: 'https://a.example.com', fallbackUrls: ['https://b.example.com/'], proxy: 'http://proxy:8080'
+  }));
+  const config = loadControlConfig(dir, {});
+  assert.deepEqual(config.fallbackUrls, ['https://b.example.com']);
+  assert.equal(config.proxy, 'http://proxy:8080');
 });

@@ -1,5 +1,15 @@
 {
   "_comment": "Copy this to control.config.json before building the installer you give to employees. With this file present, every install must be approved in your dashboard before it can use cPanel, and all cPanel actions are reported there. Without it, Brain Press is unmanaged (use that for your own development build).",
+
   "url": "https://yourdomain.com/brainpress/api.php",
-  "enrollmentKey": "paste-the-same-long-random-string-as-in-server-config.php"
+  "enrollmentKey": "paste-the-same-long-random-string-as-in-server-config.php",
+
+  "_fallbackUrls": "Optional. Spare addresses for the same dashboard, tried in turn when the first cannot be reached - a blocked IP, a host outage, or a network that filters the domain. Point them at the same database, for example a second domain or a Cloudflare-fronted hostname.",
+  "fallbackUrls": [],
+
+  "_proxy": "Optional. Leave empty to use whatever proxy Windows is set to use (including an automatic configuration script), which suits most offices. Set it only when a network needs a proxy that Windows does not know about, for example 'http://proxy.company.com:8080'.",
+  "proxy": "",
+
+  "_offlineGraceMinutes": "Optional, default 15. How long an approved computer may keep working while the dashboard is unreachable. Longer is kinder during an outage; shorter makes a block harder to dodge by going offline.",
+  "offlineGraceMinutes": 15
 }

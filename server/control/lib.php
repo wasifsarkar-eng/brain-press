@@ -21,7 +21,9 @@ function bp_db(): PDO
     static $pdo = null;
     if ($pdo === null) {
         $db = bp_config()['db'];
-        $dsn = "mysql:host={$db['host']};dbname={$db['name']};charset=utf8mb4";
+        // 'port' is optional; most cPanel hosts use the default.
+        $port = !empty($db['port']) ? ';port=' . (int) $db['port'] : '';
+        $dsn = "mysql:host={$db['host']}{$port};dbname={$db['name']};charset=utf8mb4";
         $pdo = new PDO($dsn, $db['user'], $db['pass'], [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
