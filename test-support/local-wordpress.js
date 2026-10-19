@@ -59,7 +59,10 @@ async function installWordPress(siteUrl) {
 function get(url, redirects = 0) {
   if (redirects > 5) return Promise.reject(new Error('Local WordPress redirected too many times.'));
   return new Promise((resolve, reject) => {
-    const request = http.get(url, { timeout: 15000 }, (response) => {
+    // The first page of a freshly started site boots PHP and connects to
+    // MariaDB, which on a busy machine takes well over fifteen seconds. This is
+    // only the test's patience; the app itself sets no such limit.
+    const request = http.get(url, { timeout: 60000 }, (response) => {
       if ([301, 302, 303, 307, 308].includes(response.statusCode) && response.headers.location) {
         const next = new URL(response.headers.location, url);
         const current = new URL(url);
