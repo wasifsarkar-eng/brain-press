@@ -85,6 +85,7 @@ function buildMenuTemplate({ context = {}, theme, themes, isDev = false, send, a
         { id: 'logs', label: 'Open logs folder', click: actions.openLogs },
         { id: 'data', label: 'Open data folder', click: actions.openData },
         { type: 'separator' },
+        { id: 'check-updates', label: 'Check for updates…', click: actions.checkForUpdates },
         { id: 'about', label: 'About Brain Press', click: actions.about }
       ]
     }

@@ -172,6 +172,18 @@ The strongest protection is still on the hosting side: set cPanel accounts up
 yourself, give each person their own SSH key, and restrict SSH to your office IP
 where you can.
 
+## Updates
+
+Brain Press updates itself. You build a new version and copy three files from
+`release/` to an update folder on your server; every installed copy checks that
+folder, downloads a newer build quietly, and installs it when the app next
+quits. Settings shows the state and offers **Restart and update now**, which is
+refused while a pull or push is running, and **Help ▸ Check for updates…** looks
+straight away. The address is `build.publish` in `package.json`.
+
+See [docs/updates.md](docs/updates.md) — including why a code-signing
+certificate matters once updates are automatic.
+
 ## Where things are stored
 
 ```text
